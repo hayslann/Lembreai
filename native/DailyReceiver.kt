@@ -66,6 +66,7 @@ class DailyReceiver : BroadcastReceiver() {
                 .setContentTitle(data.getString("title")).setContentText("Chegou o horário do seu lembrete diário.")
                 .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(open).setFullScreenIntent(open,true).build())
+            PopupReceiver.show(context, nid, data.getString("title"))
         }
         schedule(context,id,data)
     }

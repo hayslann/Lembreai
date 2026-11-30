@@ -584,6 +584,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> configureCenterPopup() async {
+    const popup = MethodChannel('lembreai/popup');
+    try {
+      final allowed = await popup.invokeMethod<bool>('allowed') == true;
+      if (!mounted) return;
+      final settings = await showDialog<bool>(context: context, builder: (ctx) =>
+        AlertDialog(title: const Text('Pop-up no centro da tela'),
+          content: Text(allowed ? 'O Android permite mostrar lembretes sobre outros apps.'
+            : 'Para ver o lembrete enquanto usa outro app, escolha LembreAI e permita exibir sobre outros aplicativos.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Testar aqui')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Abrir configurações')),
+          ]));
+      if (settings == true) await popup.invokeMethod<void>('settings');
+      if (settings == false && mounted) await testNotificationSound();
+    } on PlatformException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message ?? 'Configuração indisponível.')));
+    }
+  }
+
   Future<void> checkAlarmPermissions() async {
     String status;
     try {
@@ -617,6 +637,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         child: Column(mainAxisSize:MainAxisSize.min,children:[
           const Text('Privacidade e dados',style:TextStyle(
             fontSize:20,fontWeight:FontWeight.bold)),
+          ListTile(leading:const Icon(Icons.picture_in_picture_alt),
+            title:const Text('Pop-up no centro da tela'),
+            onTap:() { Navigator.pop(sheetContext); configureCenterPopup(); }),
           ListTile(leading:const Icon(Icons.alarm),
             title:const Text('Notificações e alarmes'),
             onTap:() { Navigator.pop(sheetContext); checkAlarmPermissions(); }),

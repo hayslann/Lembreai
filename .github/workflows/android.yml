@@ -69,6 +69,8 @@ jobs:
                   main.remove(f)
                   entry.append(f)
           assert entry.find('intent-filter') is not None
+          root.insert(0, ET.Element('uses-permission',{key+'name':'android.permission.SYSTEM_ALERT_WINDOW'}))
+          ET.SubElement(app, 'receiver', {key+'name': '.PopupReceiver', key+'exported':'false'})
           receiver = ET.SubElement(app, 'receiver', {key+'name': '.DailyReceiver', key+'exported': 'false'})
           events = ET.SubElement(receiver, 'intent-filter')
           for action in ['BOOT_COMPLETED','TIME_SET','TIMEZONE_CHANGED','MY_PACKAGE_REPLACED']:
@@ -156,6 +158,8 @@ jobs:
           PY
       - name: Dependências
         run: flutter pub get
+      - name: Conectar notificações entregues ao aviso central
+        run: python3 native/connect_popup.py
       - name: Contornar falha do lintVital em plugins Android de terceiros
         run: |
           python3 - <<'PY'

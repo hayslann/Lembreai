@@ -10,6 +10,16 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 
 class MainActivity : FlutterActivity() {
+    override fun onResume() {
+        super.onResume()
+        PopupReceiver.foreground = java.lang.ref.WeakReference(this)
+    }
+
+    override fun onPause() {
+        PopupReceiver.foreground.clear()
+        super.onPause()
+    }
+
     private var pendingVoice: MethodChannel.Result? = null
     private val voiceRequest = 7201
 
@@ -25,6 +35,19 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "lembreai/popup").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "allowed" -> result.success(android.provider.Settings.canDrawOverlays(this))
+                "settings" -> try {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + packageName)))
+                    result.success(null)
+                } catch (e: ActivityNotFoundException) {
+                    result.error("settings", "Abra Acesso especial > Exibir sobre outros apps nas configurações.", null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "lembreai/voice").setMethodCallHandler { call, result ->
             if (call.method != "listen") { result.notImplemented(); return@setMethodCallHandler }
             if (pendingVoice != null) { result.error("busy","Ditado em andamento",null); return@setMethodCallHandler }
