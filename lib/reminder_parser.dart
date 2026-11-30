@@ -110,7 +110,7 @@ DailySeries? parseDailySeries(String input, DateTime now) {
     final index = dailyPattern.firstMatch(input)!.end + bare.end;
     input = input.replaceRange(index,index,'h');
   }
-  final clock = RegExp(r'(?:[àa]s?\s+|\b)(\d{1,2})(?::(\d{2})|h(\d{2})?|\s+horas?|(?=\s+da\s+(?:noite|manhã|tarde)))\s*(?:da\s+(noite|manhã|tarde))?', caseSensitive: false).firstMatch(input);
+  final clock = RegExp(r'(?:(?<![a-zá-ú])[àa]s?\s+|\b)(\d{1,2})(?::(\d{2})|h(\d{2})?|\s+horas?|(?=\s+da\s+(?:noite|manhã|tarde)))\s*(?:da\s+(noite|manhã|tarde))?', caseSensitive: false).firstMatch(input);
   if (duration == null || clock == null || RegExp(r'\b(?:até|exceto|menos|somente)\b|\d{1,2}/\d{1,2}',caseSensitive:false).hasMatch(input)) return null;
   var hour = int.parse(clock.group(1)!);
   final minute = int.tryParse(clock.group(2) ?? clock.group(3) ?? '') ?? 0;
