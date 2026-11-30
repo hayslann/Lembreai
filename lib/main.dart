@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:image_picker/image_picker.dart';
 import 'brand_logo.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -14,22 +17,39 @@ import 'alert_preferences.dart';
 import 'plan_catalog.dart';
 import 'legal_text.dart';
 import 'account_screen.dart';
+import 'account_service.dart';
 import 'test_ad_banner.dart';
 import 'rewarded_ad_demo.dart';
 import 'app_update_service.dart';
 
 final alarms = FlutterLocalNotificationsPlugin();
+bool _alarmServicesInitialized = false;
+
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  tzdata.initializeTimeZones();
+  // Exibe a interface antes de chamar plugins nativos de notificações/horário.
+  // Uma falha nesses plugins não deve impedir a abertura do LembreAI.
   try {
-    tz.setLocalLocation(tz.getLocation((await FlutterTimezone.getLocalTimezone()).identifier));
-  } catch (_) {}
-  await alarms.initialize(const InitializationSettings(
-    android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-  ));
+    tzdata.initializeTimeZones();
+  } catch (_) {
+    // Falha no banco de fusos nao pode impedir a abertura do app.
+  }
   runApp(const LembreAI());
+}
+
+Future<void> _ensureAlarmServicesInitialized() async {
+  if (_alarmServicesInitialized) return;
+  try {
+    final deviceTimezone = await FlutterTimezone.getLocalTimezone();
+    tz.setLocalLocation(tz.getLocation(deviceTimezone.identifier));
+  } catch (_) {
+    tz.setLocalLocation(tz.getLocation('America/Sao_Paulo'));
+  }
+  await alarms.initialize(const InitializationSettings(
+    android: AndroidInitializationSettings('ic_stat_reminder'),
+  ));
+  _alarmServicesInitialized = true;
 }
 
 class Reminder {
@@ -38,12 +58,22 @@ class Reminder {
   final DateTime when;
   final String location;
   bool done;
-  int advanceMinutes;
+  final DateTime? dailyUntil;
+  final bool previousDay;
+  final bool dateOnly;
+  final int advanceMinutes;
+  String get alertLabel {
+    if (dailyUntil != null) {
+      final end = DateTime(dailyUntil!.year,dailyUntil!.month,dailyUntil!.day-1);
+      return 'Todos os dias às ${when.hour.toString().padLeft(2,"0")}:${when.minute.toString().padLeft(2,"0")} até ${end.day}/${end.month}/${end.year}';
+    }
+    return previousDay ? 'Um aviso na véspera' : advanceMinutes == 0 ? 'No horário' : advanceLabel(advanceMinutes)+' e no horário';
+  }
 
   Reminder(this.id, this.title, this.when, {
     this.done = false,
     this.location = '',
-    this.advanceMinutes = defaultAdvanceMinutes,
+    this.advanceMinutes = 0, this.dailyUntil, this.previousDay = false, this.dateOnly = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -52,7 +82,7 @@ class Reminder {
     'when': when.toIso8601String(),
     'location': location,
     'done': done,
-    'advanceMinutes': advanceMinutes,
+    'advanceMinutes': advanceMinutes, 'dailyUntil':dailyUntil?.toIso8601String(), 'previousDay':previousDay, 'dateOnly':dateOnly,
   };
 
   factory Reminder.fromJson(Map<String, dynamic> v) =>
@@ -60,12 +90,29 @@ class Reminder {
         DateTime.parse(v['when'] as String),
         done: v['done'] == true,
         location: v['location'] is String ? v['location'] as String : '',
-        advanceMinutes: normalizedAdvanceMinutes(v['advanceMinutes']));
+        advanceMinutes: normalizedAdvanceMinutes(v['advanceMinutes']), dailyUntil:DateTime.tryParse(v['dailyUntil'] as String? ?? ''), previousDay:v['previousDay']==true, dateOnly:v['dateOnly']==true);
 }
+
+String alarmFailure(Object error) {
+  if (error is StateError) return error.message;
+  if (error is PlatformException) {
+    final detail = (error.message ?? '').split('\n').first;
+    return detail.isEmpty ? error.code : '${error.code} — $detail';
+  }
+  return 'Falha interna (${error.runtimeType}).';
+}
+
+const popupAlarm = NotificationDetails(android: AndroidNotificationDetails(
+  'lembreai_alarmes', 'LembreAI — alarmes na tela',
+  importance: Importance.max, priority: Priority.max,
+  category: AndroidNotificationCategory.alarm, fullScreenIntent: true,
+  audioAttributesUsage: AudioAttributesUsage.alarm,
+));
 
 /// Agenda avisos sonoros usando o canal específico da nova versão.
 /// O som depende de permissão, volume, modo silencioso e economia de bateria.
 Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) async {
+  await _ensureAlarmServicesInitialized();
   final android = alarms.resolvePlatformSpecificImplementation<
       AndroidFlutterLocalNotificationsPlugin>();
   if (requestPermissions) {
@@ -95,14 +142,39 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
   );
   // Limpa os 3 slots usados na versão antiga (incluindo aviso de 1 dia).
   await cancelReminder(r);
+  final now = DateTime.now();
+  if (r.dailyUntil != null) {
+    if (!r.dailyUntil!.isAfter(now)) throw StateError('Esta série já terminou.');
+    String day(DateTime d) => d.toIso8601String().split('T').first;
+    await const MethodChannel('lembreai/daily').invokeMethod<void>('schedule',{
+      'id':r.id,'title':r.title,'first':day(r.when),'until':day(r.dailyUntil!),
+      'hour':r.when.hour,'minute':r.when.minute,
+    });
+    return exact;
+  }
+  if (r.previousDay && r.when.isAfter(now)) {
+    final alert = previousDayAlert(r.when,now);
+    final tomorrow = DateTime(now.year,now.month,now.day+1);
+    final body = r.when.isBefore(tomorrow) ? 'Seu compromisso é hoje.' : 'Seu compromisso é amanhã.';
+    if (!alert.isAfter(now)) {
+      await alarms.show(r.id*3, r.title, body, details);
+    } else {
+      await alarms.zonedSchedule(r.id*3,r.title,body,tz.TZDateTime.from(alert,tz.local),details,
+        androidScheduleMode:exact ? AndroidScheduleMode.exactAllowWhileIdle : AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:UILocalNotificationDateInterpretation.absoluteTime);
+    }
+    return exact;
+  }
   final moments = calculateAlertMoments(
       r.when, r.advanceMinutes, DateTime.now());
+  if (moments.isEmpty) throw StateError('O horário passou antes de programar o aviso.');
   for (final moment in moments) {
     await alarms.zonedSchedule(
       r.id * 3 + moment.slot, '🔔 ' + r.title,
       moment.body + (r.location.isEmpty ? '' : '\nLocal: ' + r.location),
       tz.TZDateTime.from(moment.when, tz.local),
-      details,
+      moment.slot == 2 ? popupAlarm : details,
+      payload: moment.slot == 2 ? 'lembreai_alarm' : null,
       androidScheduleMode: exact
           ? AndroidScheduleMode.exactAllowWhileIdle
           : AndroidScheduleMode.inexactAllowWhileIdle,
@@ -115,6 +187,8 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
 }
 
 Future<void> cancelReminder(Reminder r) async {
+  await _ensureAlarmServicesInitialized();
+  if (r.dailyUntil != null) await const MethodChannel('lembreai/daily').invokeMethod<void>('cancel',{'id':r.id});
   for (var i = 0; i < 3; i++) {
     await alarms.cancel(r.id * 3 + i);
   }
@@ -128,6 +202,10 @@ class LembreAI extends StatelessWidget {
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(
         seedColor: const Color(0xff7844ed), brightness: Brightness.dark),
+      scaffoldBackgroundColor: const Color(0xff14121b),
+      appBarTheme: const AppBarTheme(backgroundColor: Color(0xff1c1827), centerTitle:false),
+      inputDecorationTheme: InputDecorationTheme(filled:true, fillColor:const Color(0xff25212f),
+        border:OutlineInputBorder(borderRadius:BorderRadius.circular(18))),
       useMaterial3: true,
     ),
     home: const SplashScreen(),
@@ -206,7 +284,8 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
+  late final Future<PackageInfo> appPackageInfo = PackageInfo.fromPlatform();
   final input = TextEditingController();
   final nameInput = TextEditingController();
   final chatScroll = ScrollController();
@@ -227,14 +306,45 @@ class _MainScreenState extends State<MainScreen> {
   String name = '';
   bool loaded = false;
   bool sending = false;
-  int selectedAdvanceMinutes = defaultAdvanceMinutes;
+  bool listening = false;
+
   int page = 0;
+  Timer? presenceTimer;
+  bool appIsVisible=true;
   @override
-  void initState() { super.initState(); load(); }
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    load();
+    recordOnlinePresence();
+    presenceTimer=Timer.periodic(const Duration(minutes:1),(_){
+      if(appIsVisible)recordOnlinePresence();
+    });
+  }
   @override
-  void dispose() { input.dispose(); nameInput.dispose(); chatScroll.dispose(); super.dispose(); }
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    appIsVisible=state==AppLifecycleState.resumed;
+    if(appIsVisible)recordOnlinePresence();
+  }
+  Future<void> recordOnlinePresence() async {
+    try {await AccountService.recordActivity();} catch (_) {}
+  }
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    presenceTimer?.cancel();
+    input.dispose();nameInput.dispose();chatScroll.dispose();super.dispose();
+  }
   Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
+    late final SharedPreferences prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      // Falha na leitura local não deve deixar a tela presa no carregamento.
+      if (!mounted) return;
+      setState(() => loaded = true);
+      return;
+    }
     final raw = prefs.getString('reminders');
     try {
       if (raw != null) {
@@ -242,18 +352,6 @@ class _MainScreenState extends State<MainScreen> {
             .map((e) => Reminder.fromJson(Map<String, dynamic>.from(e as Map))));
       }
     } catch (_) {}
-    // Migra os alertas antigos (1 dia/40 minutos) para a nova regra.
-    for (final r in reminders) {
-      try {
-        if (r.done || !r.when.isAfter(DateTime.now())) {
-          await cancelReminder(r);
-        } else {
-          await scheduleReminder(r);
-        }
-      } catch (_) {
-        // O aplicativo continua abrindo, mesmo que Android negue alarmes.
-      }
-    }
     // Conversas ficam apenas no aparelho; imagens nunca são persistidas no chat.
     try {
       final stored = prefs.getString('chat_history');
@@ -280,8 +378,11 @@ class _MainScreenState extends State<MainScreen> {
       loaded = true;
     });
     scrollToLatest();
+    // Alarmes já registrados permanecem sob controle dos receivers Android.
+    // Não inicialize plugins nativos em segundo plano durante a abertura.
     checkUpdates(silent: true);
   }
+
   Future<void> save() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('reminders', jsonEncode(reminders.map((e)=>e.toJson()).toList()));
@@ -293,7 +394,7 @@ class _MainScreenState extends State<MainScreen> {
       return 'Você não tem lembretes ativos cadastrados neste aparelho.';
     }
     final rows = upcoming.take(10).map((r) =>
-        '• ' + r.title + ' — ' + formatted(r.when) +
+        '• ' + r.title + ' — ' + displayDate(r) + ' · ' + r.alertLabel +
         (r.location.isEmpty ? '' : ' — ' + r.location)).join('\n');
     return 'Estes são seus lembretes ativos neste aparelho:\n' + rows;
   }
@@ -387,10 +488,15 @@ class _MainScreenState extends State<MainScreen> {
               const Text('Planos LembreAI',style:TextStyle(
                 fontSize:22,fontWeight:FontWeight.bold)),
               const SizedBox(height:8),
-              const Text('Você usa o plano gratuito. Os valores abaixo são '
-                'propostas; assinaturas e cobranças ainda não estão ativas.'),
+              if (personalBetaUnlimited)
+                const ListTile(leading: Icon(Icons.check_circle_outline),
+                  title: Text('Beta gratuita — lembretes ilimitados'),
+                  subtitle: Text('Sem mensalidade, créditos ou anúncios obrigatórios.'))
+              else
+                const Text('Você usa o plano gratuito. Os valores abaixo são '
+                  'propostas; assinaturas e cobranças ainda não estão ativas.'),
               const SizedBox(height:12),
-              for (final plan in plans)
+              if (!personalBetaUnlimited) for (final plan in plans)
                 Card(child: ListTile(
                   leading: Icon(plan.available
                     ? Icons.check_circle_outline : Icons.lock_outline),
@@ -399,7 +505,8 @@ class _MainScreenState extends State<MainScreen> {
                     ' lembretes ativos'+
                     (plan.available?' • disponível':' • em preparação')),
                 )),
-              const RewardedAdDemo(),
+              if (!personalBetaUnlimited) const RewardedAdDemo(),
+              if (!personalBetaUnlimited && consentTestAds) const TestAdBanner(),
               const SizedBox(height:8),
               const Text('Os avisos não são garantidos em situações de '
                 'bateria descarregada, falta de permissão ou restrições do Android.'),
@@ -415,7 +522,7 @@ class _MainScreenState extends State<MainScreen> {
 
   /// Verifica novas versoes sem interromper o cliente.
   Future<void> checkUpdates({bool silent=false}) async {
-    if (updateBusy) return;
+    if (!mounted || updateBusy) return;
     setState(() => updateBusy=true);
     try {
       final latest=await AppUpdateService.check();
@@ -464,6 +571,14 @@ class _MainScreenState extends State<MainScreen> {
           setState(()=>downloadProgress=value);
         }
       });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          duration: Duration(seconds: 8),
+          content: Text('O instalador do Android foi aberto. Confirme em '
+            '“Instalar” para concluir. Se aparecer “App não instalado”, '
+            'não desinstale antes de salvar seus lembretes.'),
+        ));
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -473,23 +588,98 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  Future<void> configureCenterPopup() async {
+    const popup = MethodChannel('lembreai/popup');
+    try {
+      final allowed = await popup.invokeMethod<bool>('allowed') == true;
+      if (!mounted) return;
+      final settings = await showDialog<bool>(context: context, builder: (ctx) =>
+        AlertDialog(title: const Text('Pop-up no centro da tela'),
+          content: Text(allowed ? 'O Android permite mostrar lembretes sobre outros apps.'
+            : 'Para ver o lembrete enquanto usa outro app, escolha LembreAI e permita exibir sobre outros aplicativos.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Testar aqui')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Abrir configurações')),
+          ]));
+      if (settings == true) await popup.invokeMethod<void>('settings');
+      if (settings == false && mounted) await testNotificationSound();
+    } on PlatformException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message ?? 'Configuração indisponível.')));
+    }
+  }
+
+  Future<void> checkAlarmPermissions() async {
+    String status;
+    try {
+      final android = alarms.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      if (android == null) throw StateError('Serviço de alarmes indisponível.');
+      final notifications = await android.areNotificationsEnabled() == true ||
+          await android.requestNotificationsPermission() == true;
+      final exact = await android.canScheduleExactNotifications() == true ||
+          await android.requestExactAlarmsPermission() == true;
+      final popup = await android.requestFullScreenIntentPermission() == true;
+      status = 'Tela cheia: ${popup ? "permitida" : "desativada"}. '
+          'Notificações: ${notifications ? "permitidas" : "desativadas"}. '
+          'Alarmes exatos: ${exact ? "permitidos" : "desativados"}.';
+    } catch (error) {
+      status = alarmFailure(error);
+    }
+    if (mounted) await showDialog<void>(context: context, builder: (ctx) =>
+      AlertDialog(title: const Text('Permissões dos lembretes'), content: Text(status),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fechar'))]));
+  }
+
   Future<void> showPreferences() async {
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(child: Padding(
+      builder: (sheetContext) => SafeArea(child: SingleChildScrollView(
         padding: const EdgeInsets.all(18),
         child: Column(mainAxisSize:MainAxisSize.min,children:[
           const Text('Privacidade e dados',style:TextStyle(
             fontSize:20,fontWeight:FontWeight.bold)),
+          ListTile(leading:const Icon(Icons.picture_in_picture_alt),
+            title:const Text('Pop-up no centro da tela'),
+            onTap:() { Navigator.pop(sheetContext); configureCenterPopup(); }),
+          ListTile(leading:const Icon(Icons.alarm),
+            title:const Text('Notificações e alarmes'),
+            onTap:() { Navigator.pop(sheetContext); checkAlarmPermissions(); }),
           ListTile(leading:const Icon(Icons.description_outlined),
             title:const Text('Termos de uso'),
             onTap:()=>showDocument('Termos de uso',appTerms)),
           ListTile(leading:const Icon(Icons.privacy_tip_outlined),
             title:const Text('Como seus dados são tratados'),
             onTap:()=>showDocument('Privacidade',privacySummary)),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: consentTestAds,
+            title: const Text('Mostrar anúncios de teste'),
+            subtitle: const Text('Demonstrações do Google, sem pagamento. '
+              'Anúncios reais dependem da aprovação da conta AdMob.'),
+            onChanged: (value) async {
+              final enabled = value == true;
+              setState(() => consentTestAds = enabled);
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setBool('show_test_ads', enabled);
+            },
+            controlAffinity: ListTileControlAffinity.leading,
+          ),
+          FutureBuilder<PackageInfo>(
+            future: appPackageInfo,
+            builder: (context, snapshot) {
+              final info = snapshot.data;
+              return ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('Versão do aplicativo'),
+                subtitle: Text(info == null
+                  ? 'Consultando…'
+                  : '${info.version} (${info.buildNumber})'),
+              );
+            },
+          ),
           ListTile(leading:const Icon(Icons.delete_outline),
             title:const Text('Apagar histórico de conversa'),
             subtitle:const Text('Apaga apenas mensagens deste aparelho.'),
@@ -537,6 +727,42 @@ class _MainScreenState extends State<MainScreen> {
     return answer;
   }
 
+  Future<void> deleteReminder(Reminder r) async {
+    final ok = await askConfirmation(r.dailyUntil == null ? 'Excluir lembrete?' : 'Excluir série diária?',
+      '${r.title}\n${displayDate(r)}' + (r.dailyUntil == null ? '' : '\nTodos os avisos futuros desta série serão cancelados.'));
+    if (!ok || !mounted || !reminders.contains(r)) return;
+    try {
+      await cancelReminder(r);
+      if (!mounted) return;
+      setState(() => reminders.remove(r));
+      await save();
+      if (mounted) bot('Lembrete excluído: ${r.title}.');
+    } catch (_) {
+      if (mounted) bot('Não consegui concluir a exclusão. Confira a Agenda e tente novamente.');
+    }
+  }
+
+  Future<bool> deleteByCommand(String message) async {
+    final command = RegExp(r'^(?:por favor[, ]+)?(?:excluir|exclua|exclui|apagar|apague|apaga|cancelar|cancele|cancela|remover|remova)\b\s*(.*)$',caseSensitive:false).firstMatch(message.trim());
+    if (command == null) return false;
+    final query = command.group(1)!.toLowerCase().replaceFirst(
+      RegExp(r'^(?:(?:a|o|meu|minha)\s+)?(?:lembrete|compromisso|agendamento)\b\s*(?:(?:de|da|do)\s+)?'),'')
+      .replaceFirst(RegExp(r'^(?:a|o)\s+'),'').replaceAll(RegExp(r'[.!?]+$'),'').trim();
+    final exact = reminders.where((r)=>r.title.toLowerCase()==query).toList();
+    final matches = exact.isNotEmpty ? exact : reminders.where((r)=>r.title.toLowerCase().contains(query)).toList();
+    if(matches.isEmpty){bot('Não encontrei esse lembrete. Você também pode usar a lixeira na Agenda.');return true;}
+    Reminder? selected;
+    if(matches.length==1){selected=matches.single;} else {
+      selected=await showDialog<Reminder>(context:context,builder:(ctx)=>SimpleDialog(
+        title:const Text('Qual lembrete deseja excluir?'),children:[
+          for(final r in matches) SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,r),
+            child:Text('${r.title} · ${displayDate(r)}')),
+        ]));
+    }
+    if(selected!=null && mounted) await deleteReminder(selected);
+    return true;
+  }
+
   Future<void> handleExistingReminder(AssistantResponse result) async {
     final id = result.targetId;
     if (id == null) {
@@ -549,24 +775,17 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
     final original = reminders[index];
-    if (result.intent == 'cancel' || result.intent == 'complete') {
-      final verb = result.intent == 'cancel' ? 'Cancelar' : 'Concluir';
+    if (result.intent == 'cancel') { await deleteReminder(original); return; }
+    if (result.intent == 'complete') {
       final confirmed = await askConfirmation(
-        verb + ' lembrete?',
+        'Concluir lembrete?',
         original.title + '\n' + formatted(original.when),
       );
       if (!confirmed) { bot('Entendido, não alterei o lembrete.'); return; }
       await cancelReminder(original);
-      setState(() {
-        if (result.intent == 'cancel') {
-          reminders.removeAt(index);
-        } else {
-          original.done = true;
-        }
-      });
+      setState(() => original.done = true);
       await save();
-      bot('Pronto! O compromisso foi ' +
-          (result.intent == 'cancel' ? 'cancelado.' : 'marcado como concluído.'));
+      bot('Compromisso marcado como concluído.');
       return;
     }
     if (result.intent == 'update') {
@@ -584,14 +803,13 @@ class _MainScreenState extends State<MainScreen> {
       await cancelReminder(original);
       final updated = Reminder(original.id, suggestion.title, suggestion.when,
         location: suggestion.location.isEmpty ? original.location : suggestion.location,
-        advanceMinutes: suggestion.advanceMinutes ?? original.advanceMinutes);
+        dailyUntil: original.dailyUntil, previousDay: original.previousDay, dateOnly:original.dateOnly, advanceMinutes: original.advanceMinutes);
       setState(() => reminders[index] = updated);
       await save();
       try {
         final exact = await scheduleReminder(updated, requestPermissions: true);
         bot('Compromisso atualizado para ' + formatted(updated.when) +
-          '. Aviso: ' + advanceLabel(updated.advanceMinutes).toLowerCase() +
-          ' e no horário.' + (exact ? '' :
+          '. Aviso: ' + updated.alertLabel + '.' + (exact ? '' :
             ' O Android pode atrasar os alertas sem permissão de alarme preciso.'));
       } catch (_) {
         bot('Compromisso alterado, mas não consegui programar os avisos. '
@@ -635,6 +853,22 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
+  Future<void> dictateReminder() async {
+    if (listening || sending) return;
+    setState(() => listening = true);
+    try {
+      final spoken = await const MethodChannel('lembreai/voice').invokeMethod<String>('listen');
+      if (!mounted || spoken == null || spoken.trim().isEmpty) return;
+      final draft = [input.text.trim(), spoken.trim()].where((s) => s.isNotEmpty).join(' ');
+      input.value = TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: draft.length));
+    } on PlatformException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(e.message ?? 'O ditado está indisponível.')));
+    } finally {
+      if (mounted) setState(() => listening = false);
+    }
+  }
+
   Future<void> send() async {
     final typed=input.text.trim();
     final photo=attachedPhoto;
@@ -652,9 +886,18 @@ class _MainScreenState extends State<MainScreen> {
     scrollToLatest();
     persistMessages();
     try {
+      if (photo == null && await deleteByCommand(message)) return;
       final now=DateTime.now();
+      final relative = photo == null ? parseRelativeRequest(message, now) : null;
+      final creation = photo == null && !RegExp(r'\b(?:cancelar?|cancele|alterar?|altere|adiar?|exclu[ai]r?|apagar?|remov[ae]r?|listar?|quais|quando|concluir|mudar?|trocar?)\b',caseSensitive:false).hasMatch(message) && !message.contains('?') && !isListing(message);
+      final daily = creation ? parseDailySeries(message,now) : null;
+      if (creation && daily == null && dailyPattern.hasMatch(message)) {
+        bot('Para criar a série, diga o horário e a duração. Exemplo: caminhar todos os dias às 18h por 30 dias.');
+        return;
+      }
+      final dateOnly = creation && daily == null ? parseDateOnlyEvent(message,now) : null;
       AssistantResponse? online;
-      if (await authorizeOnlineAI()) {
+      if (daily == null && dateOnly == null && relative == null && await authorizeOnlineAI()) {
         online=await AssistantService.ask(message,now,
           imageBase64:photo==null ? null : base64Encode(photo),
           imageMimeType:mime,
@@ -680,11 +923,11 @@ class _MainScreenState extends State<MainScreen> {
         bot(upcomingSummary());return;
       } else if (RegExp(r'^(oi|olá|ola|bom dia|boa tarde|boa noite|e aí|eai|tudo bem)[!?.\s]*$')
           .hasMatch(message.toLowerCase().trim())) {
-        bot('Oi! 💜 Podemos conversar normalmente. Também posso te ajudar '
-          'com agenda, provas e compromissos.');
+        bot('Oi! 💜 Sou sua assistente de agendamentos. Posso ajudar a criar, '
+          'consultar, alterar ou cancelar lembretes.');
         return;
       }
-      final local=online==null ? parseReminder(message,now) : null;
+      final local=online==null ? (daily != null ? ParsedReminder(daily.title,daily.first) : (dateOnly ?? relative ?? parseReminder(message,now))) : null;
       final suggestions=<SuggestedReminder>[
         if (online!=null && online.reminders.isNotEmpty) ...online.reminders,
         if (online!=null && online.reminders.isEmpty && online.reminder!=null) online.reminder!,
@@ -710,18 +953,14 @@ class _MainScreenState extends State<MainScreen> {
         bot('Esses compromissos já estão cadastrados ou não têm data futura válida.');
         return;
       }
-      final slots=freeActiveReminderLimit-reminders.where((r)=>!r.done).length;
-      if (unique.length>slots) {
-        bot('Encontrei '+unique.length.toString()+' compromissos, mas restam apenas '
-          +slots.toString()+' vagas no plano gratuito. Conclua lembretes antigos antes de importar.');
-        return;
-      }
+      final creditsNeeded=reminderCreditsNeeded(
+        reminders.where((r)=>!r.done).length, unique.length);
       if (photo!=null || unique.length>1) {
         final details=unique.map((r)=>'• '+r.title+'\n  '+formatted(r.when)+
           (r.location.isEmpty ? '' : '\n  Local: '+r.location)).join('\n\n');
         final ok=await askConfirmation(
           'Agendar '+unique.length.toString()+' compromisso(s)?',
-          details+'\n\nOs avisos serão emitidos 30 minutos antes e no horário, por padrão.');
+          details);
         if (!ok) {bot('Tudo bem. Não criei nenhum compromisso.');return;}
       }
       final added=<Reminder>[];
@@ -730,32 +969,44 @@ class _MainScreenState extends State<MainScreen> {
         final r=unique[i];
         added.add(Reminder(base+i,r.title,r.when,
           location:r.location,
-          advanceMinutes:r.advanceMinutes ?? selectedAdvanceMinutes));
+          dailyUntil:daily?.until, dateOnly:dateOnly!=null, previousDay:daily==null && relative==null && !DateUtils.isSameDay(r.when,now)));
       }
       setState(()=>reminders.addAll(added));
       await save();
+      if (creditsNeeded>0 && !await AccountService.consumeCredits(creditsNeeded)) {
+        setState(()=>reminders.removeWhere((r)=>added.any((a)=>a.id==r.id)));
+        await save();
+        bot('Encontrei '+unique.length.toString()+' compromissos, mas faltam créditos para '
+          'ultrapassar o limite de 10 lembretes ativos. Conclua lembretes antigos ou assista '
+          'a um anúncio premiado depois que a conta estiver configurada.');
+        return;
+      }
       final failures=<String>[];
+      var approximate = false;
       for (final r in added) {
         try {
-          await scheduleReminder(r,requestPermissions:true);
-        } catch (_) {failures.add(r.title);}
+          final exact = await scheduleReminder(r,requestPermissions:true);
+          if (!exact) approximate = true;
+        } catch (error) {
+          failures.add('${r.title} — ${alarmFailure(error)}');
+        }
       }
-      final report=added.map((r)=>'• '+r.title+'\n  '+formatted(r.when)+
+      final report=added.map((r)=>'• '+r.title+'\n  '+displayDate(r)+
         (r.location.isEmpty ? '' : '\n  Local: '+r.location)+
-        '\n  Aviso: '+advanceLabel(r.advanceMinutes).toLowerCase()+
-        (r.advanceMinutes==0 ? '' : ' e no horário')).join('\n\n');
+        '\n  Aviso: '+r.alertLabel).join('\n\n');
       bot('✅ '+added.length.toString()+' compromisso(s) salvos na Agenda:\n\n'+report+
         (failures.isNotEmpty
           ? '\n\n⚠️ Falha ao programar os alarmes de: '+failures.join(', ')+
-            '. Confira as permissões do Android.'
-          : '\n\nPara os toques funcionarem, habilite notificações e alarmes precisos no Android.')+
-        (online?.reply.isNotEmpty==true ? '\n\n'+online!.reply : ''));
+            '.'
+          : approximate ? '\n\nAviso programado com horário aproximado pelo Android.' : '\n\nAviso programado.'));
     } catch (_) {
       bot('Não consegui concluir a solicitação. Confira a Agenda antes de tentar novamente.');
     } finally {
       if (mounted) setState(()=>sending=false);
     }
   }
+
+  String displayDate(Reminder r) => r.dateOnly ? '${r.when.day}/${r.when.month}/${r.when.year}' : formatted(r.when);
 
   String formatted(DateTime d) =>
       '${d.day.toString().padLeft(2,'0')}/${d.month.toString().padLeft(2,'0')} '
@@ -783,29 +1034,21 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> testNotificationSound() async {
-    final android = alarms.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
-    final allowed = await android?.requestNotificationsPermission();
-    if (allowed == false) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Autorize as notificações do LembreAI no Android '
-          'para ouvir os alertas sonoros.')));
-      return;
-    }
     try {
+      await _ensureAlarmServicesInitialized();
+      final android = alarms.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+      final allowed = await android?.requestNotificationsPermission();
+        if (allowed == false) {
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Autorize as notificações do LembreAI no Android '
+              'para ouvir os alertas sonoros.')));
+          return;
+        }
       await alarms.show(
-        999000001,
-        '🔔 Teste de som do LembreAI',
-        'Se ouviu este aviso, o som das notificações está habilitado.',
-        const NotificationDetails(
-          android: AndroidNotificationDetails(
-            'lembreai_lembretes_sonoros_v2', 'LembreAI — avisos sonoros',
-            channelDescription: 'Lembretes antes e no horário de cada compromisso',
-            importance: Importance.max, priority: Priority.max,
-            playSound: true, enableVibration: true,
-            category: AndroidNotificationCategory.reminder,
-          ),
-        ),
+        999000001, 'Teste de alerta do LembreAI',
+        'Este é o aviso que aparece no horário do lembrete.',
+        popupAlarm, payload: 'lembreai_alarm',
       );
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -914,30 +1157,30 @@ class _MainScreenState extends State<MainScreen> {
       ))));
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('LembreAI'),
-        actions: [
-          IconButton(onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const AccountScreen())),
-            tooltip: 'Minha conta',
-            icon: const Icon(Icons.person_outline)),
-          IconButton(
-            onPressed:updateBusy?null:()=>checkUpdates(),
-            tooltip:'Verificar atualizações do LembreAI',
-            icon:Icon(availableUpdate==null
-              ? Icons.system_update_alt
-              : Icons.notification_important_outlined),
-          ),
-          IconButton(onPressed: showPlans,
-            tooltip: 'Planos e limites',
-            icon: const Icon(Icons.workspace_premium_outlined)),
-          IconButton(onPressed: showPreferences,
-            tooltip: 'Privacidade e preferências',
-            icon: const Icon(Icons.settings_outlined)),
-          IconButton(onPressed: checkAiStatus,
-            tooltip: 'Testar conversa com IA',
-            icon: const Icon(Icons.health_and_safety_outlined)),
-          Padding(padding: const EdgeInsets.all(12),
-            child: Center(child: Text(name))),
+      appBar: AppBar(
+        toolbarHeight:72,
+        titleSpacing:16,
+        title: const Row(children:[
+          ExcludeSemantics(child:BrandLogo(size:40)), SizedBox(width:10),
+          Flexible(child: FittedBox(fit:BoxFit.scaleDown, alignment:Alignment.centerLeft,
+            child:Text('LembreAI',style:TextStyle(fontSize:25,fontWeight:FontWeight.w700)))),
+        ]),
+        actions:[
+          IconButton(tooltip:'Minha conta',icon:const Icon(Icons.account_circle_outlined),
+            onPressed:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const AccountScreen()))),
+          PopupMenuButton<String>(tooltip:'Mais opções',onSelected:(action){
+            switch(action){
+              case 'updates': checkUpdates(); break;
+              case 'plans': showPlans(); break;
+              case 'preferences': showPreferences(); break;
+              case 'status': checkAiStatus(); break;
+            }
+          },itemBuilder:(_)=>[
+            const PopupMenuItem(value:'preferences',child:Text('Preferências')),
+            PopupMenuItem(value:'updates',enabled:!updateBusy,child:const Text('Verificar atualizações')),
+            PopupMenuItem(value:'plans',child:Text(personalBetaUnlimited?'Beta gratuita':'Planos e limites')),
+            const PopupMenuItem(value:'status',child:Text('Testar conversa com IA')),
+          ]),
         ]),
       body: page == 0 ? Column(children: [
         if(availableUpdate != null)
@@ -965,35 +1208,17 @@ class _MainScreenState extends State<MainScreen> {
             final msg = messages[i];
             return Align(
               alignment: msg.$1 ? Alignment.centerRight : Alignment.centerLeft,
-              child: Card(color: msg.$1 ? const Color(0xff5731a8) : null,
+              child: Card(elevation:0,margin:const EdgeInsets.symmetric(vertical:5),
+                shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18)),
+                color: msg.$1 ? const Color(0xff51358c) : const Color(0xff292532),
                 child: Padding(padding: const EdgeInsets.all(14),
                   child: Text(msg.$2))),
             );
           },
         )),
-        if(consentTestAds) const TestAdBanner(),
         SafeArea(child: Padding(padding: const EdgeInsets.all(8),
           child: Column(mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const Icon(Icons.notifications_active_outlined, size: 18),
-              const SizedBox(width: 8),
-              const Text('Aviso sonoro: '),
-              Expanded(child: DropdownButton<int>(
-                isExpanded: true,
-                value: selectedAdvanceMinutes,
-                items: [
-                  for (final minutes in availableAdvanceMinutes)
-                    DropdownMenuItem<int>(
-                      value: minutes, child: Text(advanceLabel(minutes),
-                      overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (value) {
-                  if (value != null) setState(() => selectedAdvanceMinutes = value);
-                },
-              )),
-            ]),
             if (attachedPhoto!=null) Padding(
               padding: const EdgeInsets.only(bottom:8),
               child: Row(children: [
@@ -1009,67 +1234,51 @@ class _MainScreenState extends State<MainScreen> {
               ]),
             ),
             Row(children: [
-              IconButton(tooltip:'Selecionar foto ou captura de tela',
-                icon:const Icon(Icons.add_photo_alternate_outlined),
-                onPressed:sending ? null : ()=>addPhoto(ImageSource.gallery)),
-              IconButton(tooltip:'Fotografar agenda ou documento',
-                icon:const Icon(Icons.photo_camera_outlined),
-                onPressed:sending ? null : ()=>addPhoto(ImageSource.camera)),
+              PopupMenuButton<ImageSource>(tooltip:'Adicionar imagem',enabled:!sending,
+                icon:const Icon(Icons.add_circle_outline),onSelected:addPhoto,
+                itemBuilder:(_)=>const [
+                  PopupMenuItem(value:ImageSource.gallery,child:Text('Escolher da galeria')),
+                  PopupMenuItem(value:ImageSource.camera,child:Text('Fotografar')),
+                ]),
+              IconButton(tooltip:'Ditar lembrete', icon:const Icon(Icons.mic_outlined),
+                onPressed:listening || sending ? null : dictateReminder),
               Expanded(child: TextField(controller: input,
                 onSubmitted: (_) => send(),
                 decoration: const InputDecoration(
-                  hintText: 'Agende por texto, e-mail ou foto...',
+                  hintText: 'Seu lembrete…',
                   border: OutlineInputBorder()))),
-              IconButton(onPressed: sending ? null : send,
+              IconButton.filled(tooltip:'Enviar',onPressed: sending ? null : send,
                 icon: const Icon(Icons.send)),
             ]),
           ]))),
-      ]) : ListView(children: [
-        ListTile(title: const Text('Meus lembretes'),
-          subtitle: const Text('Os avisos tocam no horário e, por padrão, '
-            '30 minutos antes. Ajuste cada compromisso se desejar.'),
+      ]) : ListView(padding:const EdgeInsets.fromLTRB(12,16,12,24),children: [
+        ListTile(title: Text('Meus lembretes',style:Theme.of(context).textTheme.headlineSmall),
+          subtitle: const Text('Compromissos futuros têm um aviso na véspera. Séries diárias tocam no horário combinado.'),
           trailing: IconButton(
-            tooltip: 'Testar som do alerta',
+            tooltip: 'Testar alerta na tela',
             icon: const Icon(Icons.volume_up_outlined),
             onPressed: testNotificationSound,
           ),
         ),
+        if(reminders.isEmpty) const Padding(padding:EdgeInsets.all(20),
+          child:Text('Sua agenda está vazia. Envie seu primeiro lembrete pelo chat.')),
         for (final r in reminders)
-          CheckboxListTile(
-            value: r.done,
+          Card(key:ValueKey(r.id),color:const Color(0xff24202e),elevation:0,child:ListTile(
+
+            trailing:IconButton(tooltip:'Excluir lembrete',icon:const Icon(Icons.delete_outline),
+              onPressed:()=>deleteReminder(r)),
+
             title: Text(r.title),
             subtitle: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(formatted(r.when)),
+                Text(displayDate(r)),
                 if (r.location.isNotEmpty) Text('Local: '+r.location),
-                DropdownButton<int>(
-                  value: r.advanceMinutes,
-                  isExpanded: true,
-                  items: [
-                    for (final minutes in availableAdvanceMinutes)
-                      DropdownMenuItem<int>(
-                        value: minutes, child: Text(
-                          advanceLabel(minutes), overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: r.done ? null : (value) async {
-                    if (value == null || value == r.advanceMinutes) return;
-                    setState(() => r.advanceMinutes = value);
-                    await save();
-                    try {
-                      await scheduleReminder(r, requestPermissions: true);
-                    } catch (_) {
-                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text(
-                          'Ajuste salvo, mas não foi possível programar o som. '
-                          'Verifique as permissões do celular.')));
-                    }
-                  },
-                ),
+                Text(r.alertLabel),
               ],
             ),
-            onChanged: (value) async {
+            leading:Checkbox(value:r.done,
+              onChanged: (value) async {
               setState(() => r.done = value ?? false);
               await save();
               if (r.done) {
@@ -1082,8 +1291,8 @@ class _MainScreenState extends State<MainScreen> {
                     'os alarmes para receber avisos sonoros.')));
                 }
               }
-            },
-          ),
+            }),
+          )),
       ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: page, onDestinationSelected: (v) => setState(() => page = v),

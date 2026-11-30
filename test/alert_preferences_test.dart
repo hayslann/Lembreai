@@ -3,6 +3,12 @@ import 'package:lembreai/alert_preferences.dart';
 
 void main() {
   final now = DateTime(2026, 11, 17, 10);
+  test('avisa às nove da véspera, ou imediatamente se esse horário passou', () {
+    final event=DateTime(2026,11,30);
+    expect(previousDayAlert(event,now),DateTime(2026,11,29,9));
+    final evening=DateTime(2026,11,29,22);
+    expect(previousDayAlert(event,evening),evening);
+  });
   final appointment = DateTime(2026, 11, 17, 15);
   test('padrão do aplicativo é 30 minutos antes', () {
     expect(defaultAdvanceMinutes, 30);
