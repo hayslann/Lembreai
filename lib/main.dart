@@ -58,12 +58,22 @@ class Reminder {
   final DateTime when;
   final String location;
   bool done;
-  int advanceMinutes;
+  final DateTime? dailyUntil;
+  final bool previousDay;
+  final bool dateOnly;
+  final int advanceMinutes;
+  String get alertLabel {
+    if (dailyUntil != null) {
+      final end = DateTime(dailyUntil!.year,dailyUntil!.month,dailyUntil!.day-1);
+      return 'Todos os dias às ${when.hour.toString().padLeft(2,"0")}:${when.minute.toString().padLeft(2,"0")} até ${end.day}/${end.month}/${end.year}';
+    }
+    return previousDay ? 'Um aviso na véspera' : advanceMinutes == 0 ? 'No horário' : advanceLabel(advanceMinutes)+' e no horário';
+  }
 
   Reminder(this.id, this.title, this.when, {
     this.done = false,
     this.location = '',
-    this.advanceMinutes = defaultAdvanceMinutes,
+    this.advanceMinutes = 0, this.dailyUntil, this.previousDay = false, this.dateOnly = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -72,7 +82,7 @@ class Reminder {
     'when': when.toIso8601String(),
     'location': location,
     'done': done,
-    'advanceMinutes': advanceMinutes,
+    'advanceMinutes': advanceMinutes, 'dailyUntil':dailyUntil?.toIso8601String(), 'previousDay':previousDay, 'dateOnly':dateOnly,
   };
 
   factory Reminder.fromJson(Map<String, dynamic> v) =>
@@ -80,7 +90,7 @@ class Reminder {
         DateTime.parse(v['when'] as String),
         done: v['done'] == true,
         location: v['location'] is String ? v['location'] as String : '',
-        advanceMinutes: normalizedAdvanceMinutes(v['advanceMinutes']));
+        advanceMinutes: normalizedAdvanceMinutes(v['advanceMinutes']), dailyUntil:DateTime.tryParse(v['dailyUntil'] as String? ?? ''), previousDay:v['previousDay']==true, dateOnly:v['dateOnly']==true);
 }
 
 String alarmFailure(Object error) {
@@ -91,6 +101,13 @@ String alarmFailure(Object error) {
   }
   return 'Falha interna (${error.runtimeType}).';
 }
+
+const popupAlarm = NotificationDetails(android: AndroidNotificationDetails(
+  'lembreai_alarmes', 'LembreAI — alarmes na tela',
+  importance: Importance.max, priority: Priority.max,
+  category: AndroidNotificationCategory.alarm, fullScreenIntent: true,
+  audioAttributesUsage: AudioAttributesUsage.alarm,
+));
 
 /// Agenda avisos sonoros usando o canal específico da nova versão.
 /// O som depende de permissão, volume, modo silencioso e economia de bateria.
@@ -125,6 +142,29 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
   );
   // Limpa os 3 slots usados na versão antiga (incluindo aviso de 1 dia).
   await cancelReminder(r);
+  final now = DateTime.now();
+  if (r.dailyUntil != null) {
+    if (!r.dailyUntil!.isAfter(now)) throw StateError('Esta série já terminou.');
+    String day(DateTime d) => d.toIso8601String().split('T').first;
+    await const MethodChannel('lembreai/daily').invokeMethod<void>('schedule',{
+      'id':r.id,'title':r.title,'first':day(r.when),'until':day(r.dailyUntil!),
+      'hour':r.when.hour,'minute':r.when.minute,
+    });
+    return exact;
+  }
+  if (r.previousDay && r.when.isAfter(now)) {
+    final alert = previousDayAlert(r.when,now);
+    final tomorrow = DateTime(now.year,now.month,now.day+1);
+    final body = r.when.isBefore(tomorrow) ? 'Seu compromisso é hoje.' : 'Seu compromisso é amanhã.';
+    if (!alert.isAfter(now)) {
+      await alarms.show(r.id*3, r.title, body, details);
+    } else {
+      await alarms.zonedSchedule(r.id*3,r.title,body,tz.TZDateTime.from(alert,tz.local),details,
+        androidScheduleMode:exact ? AndroidScheduleMode.exactAllowWhileIdle : AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:UILocalNotificationDateInterpretation.absoluteTime);
+    }
+    return exact;
+  }
   final moments = calculateAlertMoments(
       r.when, r.advanceMinutes, DateTime.now());
   if (moments.isEmpty) throw StateError('O horário passou antes de programar o aviso.');
@@ -133,7 +173,8 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
       r.id * 3 + moment.slot, '🔔 ' + r.title,
       moment.body + (r.location.isEmpty ? '' : '\nLocal: ' + r.location),
       tz.TZDateTime.from(moment.when, tz.local),
-      details,
+      moment.slot == 2 ? popupAlarm : details,
+      payload: moment.slot == 2 ? 'lembreai_alarm' : null,
       androidScheduleMode: exact
           ? AndroidScheduleMode.exactAllowWhileIdle
           : AndroidScheduleMode.inexactAllowWhileIdle,
@@ -147,6 +188,7 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
 
 Future<void> cancelReminder(Reminder r) async {
   await _ensureAlarmServicesInitialized();
+  if (r.dailyUntil != null) await const MethodChannel('lembreai/daily').invokeMethod<void>('cancel',{'id':r.id});
   for (var i = 0; i < 3; i++) {
     await alarms.cancel(r.id * 3 + i);
   }
@@ -260,7 +302,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String name = '';
   bool loaded = false;
   bool sending = false;
-  int selectedAdvanceMinutes = defaultAdvanceMinutes;
+
   int page = 0;
   Timer? presenceTimer;
   bool appIsVisible=true;
@@ -347,7 +389,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return 'Você não tem lembretes ativos cadastrados neste aparelho.';
     }
     final rows = upcoming.take(10).map((r) =>
-        '• ' + r.title + ' — ' + formatted(r.when) +
+        '• ' + r.title + ' — ' + displayDate(r) + ' · ' + r.alertLabel +
         (r.location.isEmpty ? '' : ' — ' + r.location)).join('\n');
     return 'Estes são seus lembretes ativos neste aparelho:\n' + rows;
   }
@@ -551,7 +593,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           await android.requestNotificationsPermission() == true;
       final exact = await android.canScheduleExactNotifications() == true ||
           await android.requestExactAlarmsPermission() == true;
-      status = 'Notificações: ${notifications ? "permitidas" : "desativadas"}. '
+      final popup = await android.requestFullScreenIntentPermission() == true;
+      status = 'Tela cheia: ${popup ? "permitida" : "desativada"}. '
+          'Notificações: ${notifications ? "permitidas" : "desativadas"}. '
           'Alarmes exatos: ${exact ? "permitidos" : "desativados"}.';
     } catch (error) {
       status = alarmFailure(error);
@@ -702,14 +746,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await cancelReminder(original);
       final updated = Reminder(original.id, suggestion.title, suggestion.when,
         location: suggestion.location.isEmpty ? original.location : suggestion.location,
-        advanceMinutes: suggestion.advanceMinutes ?? original.advanceMinutes);
+        dailyUntil: original.dailyUntil, previousDay: original.previousDay, dateOnly:original.dateOnly, advanceMinutes: original.advanceMinutes);
       setState(() => reminders[index] = updated);
       await save();
       try {
         final exact = await scheduleReminder(updated, requestPermissions: true);
         bot('Compromisso atualizado para ' + formatted(updated.when) +
-          '. Aviso: ' + advanceLabel(updated.advanceMinutes).toLowerCase() +
-          ' e no horário.' + (exact ? '' :
+          '. Aviso: ' + updated.alertLabel + '.' + (exact ? '' :
             ' O Android pode atrasar os alertas sem permissão de alarme preciso.'));
       } catch (_) {
         bot('Compromisso alterado, mas não consegui programar os avisos. '
@@ -772,8 +815,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     try {
       final now=DateTime.now();
       final relative = photo == null ? parseRelativeRequest(message, now) : null;
+      final creation = photo == null && !RegExp(r'\b(?:cancelar?|cancele|alterar?|altere|adiar?|exclu[ai]r?|apagar?|remov[ae]r?|listar?|quais|quando|concluir|mudar?|trocar?)\b',caseSensitive:false).hasMatch(message) && !message.contains('?') && !isListing(message);
+      final daily = creation ? parseDailySeries(message,now) : null;
+      if (creation && daily == null && dailyPattern.hasMatch(message)) {
+        bot('Para criar a série, diga o horário e a duração. Exemplo: caminhar todos os dias às 18h por 30 dias.');
+        return;
+      }
+      final dateOnly = creation && daily == null ? parseDateOnlyEvent(message,now) : null;
       AssistantResponse? online;
-      if (relative == null && await authorizeOnlineAI()) {
+      if (daily == null && dateOnly == null && relative == null && await authorizeOnlineAI()) {
         online=await AssistantService.ask(message,now,
           imageBase64:photo==null ? null : base64Encode(photo),
           imageMimeType:mime,
@@ -803,7 +853,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           'consultar, alterar ou cancelar lembretes.');
         return;
       }
-      final local=online==null ? (relative ?? parseReminder(message,now)) : null;
+      final local=online==null ? (daily != null ? ParsedReminder(daily.title,daily.first) : (dateOnly ?? relative ?? parseReminder(message,now))) : null;
       final suggestions=<SuggestedReminder>[
         if (online!=null && online.reminders.isNotEmpty) ...online.reminders,
         if (online!=null && online.reminders.isEmpty && online.reminder!=null) online.reminder!,
@@ -836,7 +886,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           (r.location.isEmpty ? '' : '\n  Local: '+r.location)).join('\n\n');
         final ok=await askConfirmation(
           'Agendar '+unique.length.toString()+' compromisso(s)?',
-          details+'\n\nOs avisos serão emitidos 30 minutos antes e no horário, por padrão.');
+          details);
         if (!ok) {bot('Tudo bem. Não criei nenhum compromisso.');return;}
       }
       final added=<Reminder>[];
@@ -845,7 +895,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         final r=unique[i];
         added.add(Reminder(base+i,r.title,r.when,
           location:r.location,
-          advanceMinutes:r.advanceMinutes ?? selectedAdvanceMinutes));
+          dailyUntil:daily?.until, dateOnly:dateOnly!=null, previousDay:daily==null && relative==null && !DateUtils.isSameDay(r.when,now)));
       }
       setState(()=>reminders.addAll(added));
       await save();
@@ -867,10 +917,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           failures.add('${r.title} — ${alarmFailure(error)}');
         }
       }
-      final report=added.map((r)=>'• '+r.title+'\n  '+formatted(r.when)+
+      final report=added.map((r)=>'• '+r.title+'\n  '+displayDate(r)+
         (r.location.isEmpty ? '' : '\n  Local: '+r.location)+
-        '\n  Aviso: '+advanceLabel(r.advanceMinutes).toLowerCase()+
-        (r.advanceMinutes==0 ? '' : ' e no horário')).join('\n\n');
+        '\n  Aviso: '+r.alertLabel).join('\n\n');
       bot('✅ '+added.length.toString()+' compromisso(s) salvos na Agenda:\n\n'+report+
         (failures.isNotEmpty
           ? '\n\n⚠️ Falha ao programar os alarmes de: '+failures.join(', ')+
@@ -882,6 +931,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       if (mounted) setState(()=>sending=false);
     }
   }
+
+  String displayDate(Reminder r) => r.dateOnly ? '${r.when.day}/${r.when.month}/${r.when.year}' : formatted(r.when);
 
   String formatted(DateTime d) =>
       '${d.day.toString().padLeft(2,'0')}/${d.month.toString().padLeft(2,'0')} '
@@ -909,29 +960,21 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   Future<void> testNotificationSound() async {
-    final android = alarms.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
-    final allowed = await android?.requestNotificationsPermission();
-    if (allowed == false) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Autorize as notificações do LembreAI no Android '
-          'para ouvir os alertas sonoros.')));
-      return;
-    }
     try {
+      await _ensureAlarmServicesInitialized();
+      final android = alarms.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+      final allowed = await android?.requestNotificationsPermission();
+        if (allowed == false) {
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Autorize as notificações do LembreAI no Android '
+              'para ouvir os alertas sonoros.')));
+          return;
+        }
       await alarms.show(
-        999000001,
-        '🔔 Teste de som do LembreAI',
-        'Se ouviu este aviso, o som das notificações está habilitado.',
-        const NotificationDetails(
-          android: AndroidNotificationDetails(
-            'lembreai_lembretes_sonoros_v2', 'LembreAI — avisos sonoros',
-            channelDescription: 'Lembretes antes e no horário de cada compromisso',
-            importance: Importance.max, priority: Priority.max,
-            playSound: true, enableVibration: true,
-            category: AndroidNotificationCategory.reminder,
-          ),
-        ),
+        999000001, 'Teste de alerta do LembreAI',
+        'Este é o aviso que aparece no horário do lembrete.',
+        popupAlarm, payload: 'lembreai_alarm',
       );
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -1116,25 +1159,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         SafeArea(child: Padding(padding: const EdgeInsets.all(8),
           child: Column(mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const Icon(Icons.notifications_active_outlined, size: 18),
-              const SizedBox(width: 8),
-              const Text('Aviso sonoro: '),
-              Expanded(child: DropdownButton<int>(
-                isExpanded: true,
-                value: selectedAdvanceMinutes,
-                items: [
-                  for (final minutes in availableAdvanceMinutes)
-                    DropdownMenuItem<int>(
-                      value: minutes, child: Text(advanceLabel(minutes),
-                      overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (value) {
-                  if (value != null) setState(() => selectedAdvanceMinutes = value);
-                },
-              )),
-            ]),
             if (attachedPhoto!=null) Padding(
               padding: const EdgeInsets.only(bottom:8),
               child: Row(children: [
@@ -1167,10 +1191,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           ]))),
       ]) : ListView(children: [
         ListTile(title: const Text('Meus lembretes'),
-          subtitle: const Text('Os avisos tocam no horário e, por padrão, '
-            '30 minutos antes. Ajuste cada compromisso se desejar.'),
+          subtitle: const Text('Compromissos futuros têm um aviso na véspera. Séries diárias tocam no horário combinado.'),
           trailing: IconButton(
-            tooltip: 'Testar som do alerta',
+            tooltip: 'Testar alerta na tela',
             icon: const Icon(Icons.volume_up_outlined),
             onPressed: testNotificationSound,
           ),
@@ -1182,32 +1205,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             subtitle: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(formatted(r.when)),
+                Text(displayDate(r)),
                 if (r.location.isNotEmpty) Text('Local: '+r.location),
-                DropdownButton<int>(
-                  value: r.advanceMinutes,
-                  isExpanded: true,
-                  items: [
-                    for (final minutes in availableAdvanceMinutes)
-                      DropdownMenuItem<int>(
-                        value: minutes, child: Text(
-                          advanceLabel(minutes), overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: r.done ? null : (value) async {
-                    if (value == null || value == r.advanceMinutes) return;
-                    setState(() => r.advanceMinutes = value);
-                    await save();
-                    try {
-                      await scheduleReminder(r, requestPermissions: true);
-                    } catch (_) {
-                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text(
-                          'Ajuste salvo, mas não foi possível programar o som. '
-                          'Verifique as permissões do celular.')));
-                    }
-                  },
-                ),
+                Text(r.alertLabel),
               ],
             ),
             onChanged: (value) async {

@@ -3,6 +3,18 @@ import 'package:lembreai/reminder_parser.dart';
 
 void main() {
   final now = DateTime(2026, 11, 17, 12);
+  test('uma série diária dura um ano civil', () {
+    final s = parseDailySeries('tomar anticoncepcional todos os dias às 10 horas da noite durante um ano', now)!;
+    expect(s.title, 'tomar anticoncepcional');
+    expect(s.first, DateTime(2026,11,17,22));
+    expect(s.until, DateTime(2027,11,17));
+    expect(parseDailySeries('caminhar todo dia às 8h por 2 dias',now)!.first, DateTime(2026,11,18,8));
+  });
+  test('prova amanhã sem exigir horário', () {
+    final e=parseDateOnlyEvent('prova da escola amanhã, dia 30',DateTime(2026,11,29,22))!;
+    expect(e.when,DateTime(2026,11,30));
+    expect(e.title,'prova da escola');
+  });
   test('1 - amanhã 14:30', () {
     final r = parseReminder('Me lembra amanhã às 14:30 de pagar boleto', now)!;
     expect(r.when, DateTime(2026,11,18,14,30));

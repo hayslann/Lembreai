@@ -49,3 +49,8 @@ List<AlertMoment> calculateAlertMoments(
   alerts.add(AlertMoment(2, appointment, 'Chegou a hora do compromisso!'));
   return alerts;
 }
+
+DateTime previousDayAlert(DateTime appointment, DateTime now) {
+  final previous = DateTime(appointment.year, appointment.month, appointment.day-1, 9);
+  return previous.isAfter(now) ? previous : now;
+}

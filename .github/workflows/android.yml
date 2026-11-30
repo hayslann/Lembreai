@@ -1,7 +1,7 @@
 name: Testar e gerar APK
 on:
   push:
-    branches: [main, principal, codex/finish-lembreai-beta]
+    branches: [main, principal, codex/finish-lembreai-beta, alerta-popup]
   workflow_dispatch:
 
 concurrency:
@@ -51,7 +51,32 @@ jobs:
           if not admob_app_id.startswith('ca-app-pub-') or '"' in admob_app_id:
               raise SystemExit('ADMOB_APPLICATION_ID inválido')
           s = s.replace('</application>', f'<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="{admob_app_id}" />\\n</application>', 1)
-          p.write_text(s)
+          # Route notification launches to a small alarm screen independent of Flutter.
+          import xml.etree.ElementTree as ET
+          ns = 'http://schemas.android.com/apk/res/android'
+          ET.register_namespace('android', ns)
+          key = '{' + ns + '}'
+          root = ET.fromstring(s)
+          root.insert(0, ET.Element('uses-permission', {key+'name': 'android.permission.USE_FULL_SCREEN_INTENT'}))
+          app = root.find('application')
+          main = next(a for a in app.findall('activity') if a.get(key+'name') == '.MainActivity')
+          entry = ET.SubElement(app, 'activity', {
+              key+'name': '.ReminderEntryActivity', key+'exported': 'true',
+              key+'taskAffinity': 'app.lembreai.lembreai.alert',
+              key+'excludeFromRecents': 'true', key+'theme': '@android:style/Theme.Translucent.NoTitleBar'})
+          for f in list(main.findall('intent-filter')):
+              if any(c.get(key+'name') == 'android.intent.category.LAUNCHER' for c in f):
+                  main.remove(f)
+                  entry.append(f)
+          assert entry.find('intent-filter') is not None
+          receiver = ET.SubElement(app, 'receiver', {key+'name': '.DailyReceiver', key+'exported': 'false'})
+          events = ET.SubElement(receiver, 'intent-filter')
+          for action in ['BOOT_COMPLETED','TIME_SET','TIMEZONE_CHANGED','MY_PACKAGE_REPLACED']:
+              ET.SubElement(events, 'action', {key+'name':'android.intent.action.'+action})
+          ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
+          activity = next(Path('android/app/src/main/kotlin').rglob('MainActivity.kt'))
+          for source in Path('native').glob('*.kt'):
+              activity.with_name(source.name).write_bytes(source.read_bytes())
           # Usar o ícone oficial da marca em vez do logo Flutter padrão.
           brand_icon = Path('assets/branding/lembreai_logo.png').read_bytes()
           for launcher in Path('android/app/src/main/res').glob('mipmap-*/ic_launcher.png'):
