@@ -37,7 +37,7 @@ class AccountService {
     final uri=Uri.parse('https://identitytoolkit.googleapis.com/v1/accounts:$action'
       '?key=${Uri.encodeQueryComponent(firebaseApiKey)}');
     final res=await http.post(uri,
-      headers:{'Content-Type':'application/json'},
+      headers:{'Content-Type':'application/json','X-Firebase-Locale':'pt-BR'},
       body:jsonEncode(body)).timeout(const Duration(seconds:25));
     final data=jsonDecode(res.body) as Map<String,dynamic>;
     if(res.statusCode!=200) {
@@ -131,6 +131,18 @@ class AccountService {
       if(data['user_id'] is String) return token;
       return token;
     } catch (_) {return null;}
+  }
+
+  static Future<String> _verificationToken() async =>
+    await validIdToken() ?? (throw StateError('Sessão expirada. Entre novamente.'));
+
+  static Future<bool> emailVerified() async {
+    final data = await _post('lookup',{'idToken':await _verificationToken()});
+    return (data['users'] as List).first['emailVerified'] == true;
+  }
+
+  static Future<void> sendVerification() async {
+    await _post('sendOobCode',{'requestType':'VERIFY_EMAIL','idToken':await _verificationToken()});
   }
 
   static Future<String?> savedEmail() => secure.read(key:emailKey);

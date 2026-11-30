@@ -14,16 +14,44 @@ class _AccountScreenState extends State<AccountScreen> {
   final password=TextEditingController();
   String? signedIn;
   int? creditBalance;
+  bool? verified;
+  String? verificationMessage;
   bool busy=false;
   bool accepted=false;
   bool create=false;
   @override
   void initState(){super.initState();AccountService.savedEmail().then((value) async {
-    final balance=value==null?null:await AccountService.availableCredits();
-    if(mounted) setState(() {signedIn=value;creditBalance=balance;});
+    if(value==null || !mounted) return;
+    setState(() {signedIn=value;busy=true;});
+    try {await _verification();} finally {if(mounted)setState(()=>busy=false);}
+    if(!personalBetaUnlimited) {
+      final balance=await AccountService.availableCredits();
+      if(mounted && signedIn==value)setState(()=>creditBalance=balance);
+    }
   });}
   @override
   void dispose(){email.dispose();password.dispose();super.dispose();}
+
+  Future<void> _verification({bool send=false, bool newPasswordAccount=false}) async {
+    try {
+      final confirmed = newPasswordAccount ? false : await AccountService.emailVerified();
+      if(mounted)setState(() {verified=confirmed;verificationMessage=null;});
+      if(send && !confirmed){
+        await AccountService.sendVerification();
+        if(mounted)setState(()=>verificationMessage='Enviamos um link para $signedIn. Confira também o spam.');
+      }
+    } catch (_) {
+      if(mounted)setState(()=>verificationMessage=send
+        ? 'Não foi possível confirmar o envio. Tente reenviar o link.'
+        : 'Não foi possível consultar a confirmação agora.');
+    }
+  }
+
+  Future<void> _check({bool resend=false}) async {
+    if(busy)return;
+    setState(()=>busy=true);
+    try {await _verification(send:resend);} finally {if(mounted)setState(()=>busy=false);}
+  }
 
   Future<void> _send({bool google=false}) async {
     if(busy || !accepted) return;
@@ -32,8 +60,13 @@ class _AccountScreenState extends State<AccountScreen> {
       final address=google
         ? await AccountService.signInGoogle()
         : await AccountService.signInEmail(email.text,password.text,create:create);
-      final balance=await AccountService.availableCredits();
-      if(mounted) setState(() {signedIn=address;creditBalance=balance;});
+      if(!mounted)return;
+      setState(() {signedIn=address;verified=null;verificationMessage=null;});
+      await _verification(send:create || google,newPasswordAccount:create && !google);
+      if(!personalBetaUnlimited) {
+        final balance=await AccountService.availableCredits();
+        if(mounted)setState(()=>creditBalance=balance);
+      }
     } catch(e) {
       if(mounted) ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content:Text(AccountService.explain(e))));
@@ -42,14 +75,23 @@ class _AccountScreenState extends State<AccountScreen> {
 
   @override
   Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('Minha conta LembreAI')),
+    appBar:AppBar(title:const Text('Minha conta')),
     body:SafeArea(child:ListView(
       padding:const EdgeInsets.all(20),
       children:[
         const Icon(Icons.account_circle_outlined,size:60,color:Color(0xffa46bff)),
         const SizedBox(height:10),
         if(signedIn!=null) ...[
-          Text('Conectado como $signedIn',textAlign:TextAlign.center),
+          Text(signedIn!,style:Theme.of(context).textTheme.titleLarge,textAlign:TextAlign.center),
+          Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(children:[
+            Icon(verified==true?Icons.verified_outlined:Icons.mark_email_unread_outlined),
+            Text(verified==true?'E-mail confirmado':verified==false?'Confirme seu e-mail':'Verificação de e-mail'),
+            if(verificationMessage!=null) Padding(padding:const EdgeInsets.only(top:8),child:Text(verificationMessage!,textAlign:TextAlign.center)),
+            if(verified!=true) Wrap(alignment:WrapAlignment.center,children:[
+              TextButton(onPressed:busy?null:()=>_check(),child:const Text('Já confirmei')),
+              TextButton(onPressed:busy?null:()=>_check(resend:true),child:const Text('Reenviar link')),
+            ]),
+          ]))),
           const SizedBox(height:8),
           Text(personalBetaUnlimited ? 'Beta gratuita: lembretes ilimitados.' : creditBalance==null
             ? 'Créditos extras: não foi possível consultar agora.'
