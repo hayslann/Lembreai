@@ -302,6 +302,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String name = '';
   bool loaded = false;
   bool sending = false;
+  bool listening = false;
 
   int page = 0;
   Timer? presenceTimer;
@@ -796,6 +797,22 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> dictateReminder() async {
+    if (listening || sending) return;
+    setState(() => listening = true);
+    try {
+      final spoken = await const MethodChannel('lembreai/voice').invokeMethod<String>('listen');
+      if (!mounted || spoken == null || spoken.trim().isEmpty) return;
+      final draft = [input.text.trim(), spoken.trim()].where((s) => s.isNotEmpty).join(' ');
+      input.value = TextEditingValue(text: draft, selection: TextSelection.collapsed(offset: draft.length));
+    } on PlatformException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(e.message ?? 'O ditado está indisponível.')));
+    } finally {
+      if (mounted) setState(() => listening = false);
+    }
+  }
+
   Future<void> send() async {
     final typed=input.text.trim();
     final photo=attachedPhoto;
@@ -1180,6 +1197,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               IconButton(tooltip:'Fotografar agenda ou documento',
                 icon:const Icon(Icons.photo_camera_outlined),
                 onPressed:sending ? null : ()=>addPhoto(ImageSource.camera)),
+              IconButton(tooltip:'Ditar lembrete', icon:const Icon(Icons.mic_outlined),
+                onPressed:listening || sending ? null : dictateReminder),
               Expanded(child: TextField(controller: input,
                 onSubmitted: (_) => send(),
                 decoration: const InputDecoration(

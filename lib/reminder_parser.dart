@@ -91,7 +91,7 @@ ParsedReminder? parseReminder(String input, DateTime now) {
   return ParsedReminder(title, date);
 }
 
-final dailyPattern = RegExp(r'\b(?:todos os dias|todo dia|diariamente|todas as noites)\b', caseSensitive: false);
+final dailyPattern = RegExp(r'\b(?:todos?\s+(?:os?\s+)?dias?|diariamente|todas as noites)\b', caseSensitive: false);
 
 class DailySeries {
   final String title;
@@ -103,11 +103,19 @@ class DailySeries {
 DailySeries? parseDailySeries(String input, DateTime now) {
   if (!dailyPattern.hasMatch(input)) return null;
   final duration = RegExp(r'\b(?:por|durante)\s+(\d+|um|uma)\s+(anos?|meses|mês|mes|dias?)\b', caseSensitive: false).firstMatch(input);
+  // Um número solto logo após a frequência é a hora, desde que não seja a duração.
+  final bare = RegExp(r'^(\s+(?:[àa]s\s+)?)(\d{1,2})(?=\s+(?:durante|por)\b|\s*$)',caseSensitive:false)
+      .firstMatch(input.substring(dailyPattern.firstMatch(input)!.end));
+  if (bare != null) {
+    final index = dailyPattern.firstMatch(input)!.end + bare.end;
+    input = input.replaceRange(index,index,'h');
+  }
   final clock = RegExp(r'(?:[àa]s?\s+|\b)(\d{1,2})(?::(\d{2})|h(\d{2})?|\s+horas?|(?=\s+da\s+(?:noite|manhã|tarde)))\s*(?:da\s+(noite|manhã|tarde))?', caseSensitive: false).firstMatch(input);
   if (duration == null || clock == null || RegExp(r'\b(?:até|exceto|menos|somente)\b|\d{1,2}/\d{1,2}',caseSensitive:false).hasMatch(input)) return null;
   var hour = int.parse(clock.group(1)!);
   final minute = int.tryParse(clock.group(2) ?? clock.group(3) ?? '') ?? 0;
   final period = clock.group(4)?.toLowerCase();
+  if (hour == 24 && minute == 0 && period == null) hour = 0;
   if (hour > 23 || minute > 59 || (period != null && (hour < 1 || hour > 12))) return null;
   if (period != null) hour = hour % 12 + (period == 'manhã' ? 0 : 12);
   final tomorrow = RegExp(r'\bamanh[ãa](?![a-zá-ú])', caseSensitive: false);
@@ -121,9 +129,9 @@ DailySeries? parseDailySeries(String input, DateTime now) {
     : DateTime(first.year,month,first.day.clamp(1,DateTime(first.year,month+1,0).day).toInt());
   var title = input.replaceFirst(clock.group(0)!, '').replaceFirst(duration.group(0)!, '')
     .replaceFirst(dailyPattern,'').replaceFirst(RegExp(r'(?:a partir de\s+)?amanh[ãa]',caseSensitive:false),'')
-    .replaceFirst(RegExp(r'^\s*(?:me (?:lembre|lembra|avise|avisa)|lembre-me)\s+(?:(?:de|para)\s+)?',caseSensitive:false),'')
+    .replaceFirst(RegExp(r'^\s*(?:me (?:lembrar|lembre|lembra|avise|avisa)|lembre-me)(?:\s+|$)(?:(?:de|para)\s+)?',caseSensitive:false),'')
     .replaceAll(RegExp(r'[,.;\s]+$'),'').trim();
-  if (title.isEmpty) return null;
+  if (title.isEmpty) title = 'Lembrete diário';
   return DailySeries(title, first, until);
 }
 

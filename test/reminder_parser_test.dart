@@ -2,6 +2,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lembreai/reminder_parser.dart';
 
 void main() {
+  test('frase sem título e 24 como horário salva série à meia-noite', () {
+    final now = DateTime(2026,11,29,22);
+    for (final hour in ['24','às 24h','24:00']) {
+      final series = parseDailySeries('me lembrar todo os dias $hour durante 1 ano',now)!;
+      expect(series.first,DateTime(2026,11,30));
+      expect(series.until,DateTime(2027,11,30));
+      expect(series.title,'Lembrete diário');
+    }
+    expect(parseDailySeries('todo os dias 24:30 durante 1 ano',now),isNull);
+    expect(parseDailySeries('todo os dias por 24 dias',now),isNull);
+  });
   final now = DateTime(2026, 11, 17, 12);
   test('uma série diária dura um ano civil', () {
     final s = parseDailySeries('tomar anticoncepcional todos os dias às 10 horas da noite durante um ano', now)!;
