@@ -141,7 +141,7 @@ void main() {
             initialDate: DateTime(2028, 2, 1),
             entries: const [],
             onCreate: () {}, onEdit: (_) {}, onDelete: (_) {},
-            onToggleDone: (_, _) {},
+            onToggleDone: (reminderId, completed) {},
           ),
         ),
       ),

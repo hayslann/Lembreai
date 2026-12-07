@@ -70,7 +70,7 @@ void main(){
   });
   test('200 com metadados incompletos ou JSON inválido não indica versão atual', () async {
     for (final body in ['{', jsonEncode({'body': 'Processando…', 'assets': []})]) {
-      final client = MockClient((_) async => http.Response(body, 200));
+      final client = MockClient((_) async => http.Response(body, 200, headers: {'content-type':'application/json; charset=utf-8'}));
       addTearDown(client.close);
       final result = await AppUpdateService.checkStatus(currentBuild: 19, client: client);
       expect(result.status, AppUpdateStatus.invalidMetadata);
@@ -79,7 +79,7 @@ void main(){
   });
   test('falha de conexão ou resposta 503 fica distinta de metadados inválidos', () async {
     final offline = MockClient((_) async => throw http.ClientException('offline'));
-    final busy = MockClient((_) async => http.Response('Servidor indisponível', 503));
+    final busy = MockClient((_) async => http.Response('Servidor indisponível', 503, headers: {'content-type':'text/plain; charset=utf-8'}));
     addTearDown(offline.close);
     addTearDown(busy.close);
     for (final client in [offline, busy]) {
