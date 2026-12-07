@@ -91,6 +91,7 @@ class Reminder {
     'location': location,
     'done': done,
     'advanceMinutes': advanceMinutes, 'dailyUntil':dailyUntil?.toIso8601String(), 'previousDay':previousDay, 'dateOnly':dateOnly,
+    if (category != null) 'category': category,
   };
 
   factory Reminder.fromJson(Map<String, dynamic> v) =>
@@ -117,6 +118,10 @@ const popupAlarm = NotificationDetails(android: AndroidNotificationDetails(
   category: AndroidNotificationCategory.alarm, fullScreenIntent: true,
   audioAttributesUsage: AudioAttributesUsage.alarm,
 ));
+
+/// Envia ao Android o instante UTC, sem reinterpretar o relógio local.
+/// A base de fusos do sistema pode ser mais antiga que a do Flutter.
+tz.TZDateTime androidAlarmInstant(DateTime when) => tz.TZDateTime.from(when, tz.UTC);
 
 /// Agenda avisos sonoros usando o canal específico da nova versão.
 /// O som depende de permissão, volume, modo silencioso e economia de bateria.
@@ -168,7 +173,7 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
     if (!alert.isAfter(now)) {
       await alarms.show(r.id*3, r.title, body, details);
     } else {
-      await alarms.zonedSchedule(r.id*3,r.title,body,tz.TZDateTime.from(alert,tz.local),details,
+      await alarms.zonedSchedule(r.id*3,r.title,body,androidAlarmInstant(alert),details,
         androidScheduleMode:exact ? AndroidScheduleMode.exactAllowWhileIdle : AndroidScheduleMode.inexactAllowWhileIdle,
         uiLocalNotificationDateInterpretation:UILocalNotificationDateInterpretation.absoluteTime);
     }
@@ -181,7 +186,7 @@ Future<bool> scheduleReminder(Reminder r, {bool requestPermissions = false}) asy
     await alarms.zonedSchedule(
       r.id * 3 + moment.slot, '🔔 ' + r.title,
       moment.body + (r.location.isEmpty ? '' : '\nLocal: ' + r.location),
-      tz.TZDateTime.from(moment.when, tz.local),
+      androidAlarmInstant(moment.when),
       moment.slot == 2 ? popupAlarm : details,
       payload: moment.slot == 2 ? 'lembreai_alarm' : null,
       androidScheduleMode: exact

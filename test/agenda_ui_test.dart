@@ -9,6 +9,8 @@ import 'lembre_appearance_test.dart' as appearance;
 import 'lembre_chat_widgets_test.dart' as chat;
 import 'lembre_home_test.dart' as home;
 import 'proactive_notifications_test.dart' as proactive;
+import 'alarm_instant_test.dart' as utc;
+import 'reminder_storage_test.dart' as reminders;
 
 void main() {
   // O workflow Android existente inclui esta suíte. Os grupos exercitam as
@@ -18,6 +20,8 @@ void main() {
   group('Chat e cartões', chat.main);
   group('Início e mascote', home.main);
   group('Avisos opcionais', proactive.main);
+  group('Horário absoluto do alarme', utc.main);
+  group('Dados da agenda', reminders.main);
   testWidgets('agenda e exclusão pelo chat em tela estreita', (tester) async {
     tester.view.physicalSize = const Size(320, 720);
     tester.view.devicePixelRatio = 1;
