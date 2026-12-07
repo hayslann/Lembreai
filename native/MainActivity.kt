@@ -10,8 +10,25 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 
 class MainActivity : FlutterActivity() {
+    private var proactiveChannel: MethodChannel? = null
+
+    private fun acceptProactiveOpen(notificationIntent: Intent?) {
+        runCatching {
+            if (ProactiveReceiver.onOpen(this, notificationIntent)) {
+                proactiveChannel?.invokeMethod("openChat", null)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        acceptProactiveOpen(intent)
+    }
+
     override fun onResume() {
         super.onResume()
+        acceptProactiveOpen(intent)
+        runCatching { ProactiveReceiver.markActivity(this) }
         PopupReceiver.foreground = java.lang.ref.WeakReference(this)
     }
 
@@ -35,6 +52,21 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        proactiveChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "lembreai/proactive").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                runCatching {
+                    when (call.method) {
+                        "load" -> result.success(ProactiveReceiver.load(this))
+                        "configure" -> result.success(
+                            (call.arguments as? Map<*, *>)?.let { ProactiveReceiver.configure(this, it) } ?: false,
+                        )
+                        "activity" -> { ProactiveReceiver.markActivity(this); result.success(null) }
+                        "takeOpenRequest" -> result.success(ProactiveReceiver.takeOpenRequest(this))
+                        else -> result.notImplemented()
+                    }
+                }.onFailure { result.error("proactive", "Não consegui configurar sugestões agora.", null) }
+            }
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger, "lembreai/popup").setMethodCallHandler { call, result ->
             when (call.method) {
                 "allowed" -> result.success(android.provider.Settings.canDrawOverlays(this))

@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'brand_logo.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +22,12 @@ import 'account_service.dart';
 import 'test_ad_banner.dart';
 import 'rewarded_ad_demo.dart';
 import 'app_update_service.dart';
+import 'lembre_appearance.dart';
+import 'lembre_home.dart';
+import 'lembre_agenda.dart';
+import 'lembre_chat_widgets.dart';
+import 'proactive_notifications.dart';
+import 'proactive_settings.dart';
 
 final alarms = FlutterLocalNotificationsPlugin();
 bool _alarmServicesInitialized = false;
@@ -62,6 +69,7 @@ class Reminder {
   final bool previousDay;
   final bool dateOnly;
   final int advanceMinutes;
+  final String? category;
   String get alertLabel {
     if (dailyUntil != null) {
       final end = DateTime(dailyUntil!.year,dailyUntil!.month,dailyUntil!.day-1);
@@ -73,7 +81,7 @@ class Reminder {
   Reminder(this.id, this.title, this.when, {
     this.done = false,
     this.location = '',
-    this.advanceMinutes = 0, this.dailyUntil, this.previousDay = false, this.dateOnly = false,
+    this.advanceMinutes = 0, this.dailyUntil, this.previousDay = false, this.dateOnly = false, this.category,
   });
 
   Map<String, dynamic> toJson() => {
@@ -90,7 +98,8 @@ class Reminder {
         DateTime.parse(v['when'] as String),
         done: v['done'] == true,
         location: v['location'] is String ? v['location'] as String : '',
-        advanceMinutes: normalizedAdvanceMinutes(v['advanceMinutes']), dailyUntil:DateTime.tryParse(v['dailyUntil'] as String? ?? ''), previousDay:v['previousDay']==true, dateOnly:v['dateOnly']==true);
+        advanceMinutes: normalizedAdvanceMinutes(v['advanceMinutes']), dailyUntil:DateTime.tryParse(v['dailyUntil'] as String? ?? ''), previousDay:v['previousDay']==true, dateOnly:v['dateOnly']==true,
+        category:v['category'] is String ? v['category'] as String : null);
 }
 
 String alarmFailure(Object error) {
@@ -194,20 +203,54 @@ Future<void> cancelReminder(Reminder r) async {
   }
 }
 
-class LembreAI extends StatelessWidget {
+class LembreAI extends StatefulWidget {
   const LembreAI({super.key});
+
+  @override
+  State<LembreAI> createState() => _LembreAIState();
+}
+
+class _LembreAIState extends State<LembreAI> {
+  LembreAppearance appearance = const LembreAppearance();
+
+  @override
+  void initState() {
+    super.initState();
+    loadAppearance();
+  }
+
+  Future<void> loadAppearance() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (mounted) setState(() => appearance = LembreAppearance.read(prefs));
+    } catch (_) { /* Tema padrão, sem bloquear a abertura. */ }
+  }
+
+  void applyAppearance(LembreAppearance value) {
+    if (mounted) setState(() => appearance = value);
+  }
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'LembreAI', debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff7844ed), brightness: Brightness.dark),
-      scaffoldBackgroundColor: const Color(0xff14121b),
-      appBarTheme: const AppBarTheme(backgroundColor: Color(0xff1c1827), centerTitle:false),
-      inputDecorationTheme: InputDecorationTheme(filled:true, fillColor:const Color(0xff25212f),
-        border:OutlineInputBorder(borderRadius:BorderRadius.circular(18))),
-      useMaterial3: true,
-    ),
+    locale: const Locale('pt', 'BR'),
+    supportedLocales: const [Locale('pt', 'BR')],
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
+    theme: appearance.theme(Brightness.light),
+    darkTheme: appearance.theme(Brightness.dark),
+    themeMode: appearance.mode,
+    builder: (context, child) {
+      final data = MediaQuery.of(context);
+      final chosen = data.textScaler.scale(16) / 16;
+      return MediaQuery(
+        data: data.copyWith(
+          disableAnimations: data.disableAnimations || !appearance.animate,
+          textScaler: appearance.enlargeText && chosen < 1.15
+              ? const TextScaler.linear(1.15) : data.textScaler,
+        ),
+        child: child ?? const SizedBox.shrink(),
+      );
+    },
     home: const SplashScreen(),
   );
 }
@@ -242,35 +285,33 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: const Color(0xfffaf7ff),
     body: SafeArea(
       child: Center(
         child: AnimatedBuilder(
           animation: animation,
           builder: (context, child) => Opacity(
-            opacity: Curves.easeOut.transform(animation.value),
+            opacity: MediaQuery.disableAnimationsOf(context) ? 1 : Curves.easeOut.transform(animation.value),
             child: Transform.scale(
-              scale: 0.91 + 0.09 * Curves.easeOut.transform(animation.value),
+              scale: MediaQuery.disableAnimationsOf(context) ? 1 : 0.91 + 0.09 * Curves.easeOut.transform(animation.value),
               child: child,
             ),
           ),
-          child: const Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              BrandLogo(size: 280),
-              SizedBox(height: 16),
-              Text(
-                'Sua IA para lembrar do que importa.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Color(0xff431263),
-                  fontSize: 17,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              SizedBox(height: 32),
-              CircularProgressIndicator(color: Color(0xff7915d6)),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const BrandLogo(size: 152),
+                const SizedBox(height: 14),
+                Text('LembreAI', style: Theme.of(context).textTheme.displaySmall),
+                const SizedBox(height: 6),
+                const Text('Você vive. A gente lembra.', textAlign: TextAlign.center),
+                const SizedBox(height: 10),
+                Text(lembreCreatorCredit, textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.labelMedium),
+              ],
+            ),
           ),
         ),
       ),
@@ -309,29 +350,52 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   bool listening = false;
 
   int page = 0;
+  int agendaRevision = 0;
+  DateTime? agendaDate;
+  LembreAppearance appearance = const LembreAppearance();
+  final conversationCards = <int, List<int>>{};
+  final alarmStatuses = <int, LembreReminderStatus>{};
+  final editing = <int>{};
   Timer? presenceTimer;
   bool appIsVisible=true;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ProactiveNotifications.channel.setMethodCallHandler((call) async {
+      if (call.method == 'openChat') await openFromProactive();
+    });
     load();
     recordOnlinePresence();
     presenceTimer=Timer.periodic(const Duration(minutes:1),(_){
-      if(appIsVisible)recordOnlinePresence();
+      if(appIsVisible) {
+        recordOnlinePresence();
+        unawaited(ProactiveNotifications.markActivity());
+      }
     });
   }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     appIsVisible=state==AppLifecycleState.resumed;
-    if(appIsVisible)recordOnlinePresence();
+    if (appIsVisible) {
+      recordOnlinePresence();
+      unawaited(ProactiveNotifications.markActivity());
+      unawaited(openFromProactive());
+    }
   }
+  Future<void> openFromProactive() async {
+    if (!loaded || !termsAccepted || name.isEmpty) return;
+    final requested = await ProactiveNotifications.takeOpenRequest();
+    if (requested && mounted) goToChat();
+  }
+
   Future<void> recordOnlinePresence() async {
     try {await AccountService.recordActivity();} catch (_) {}
   }
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    ProactiveNotifications.channel.setMethodCallHandler(null);
     presenceTimer?.cancel();
     input.dispose();nameInput.dispose();chatScroll.dispose();super.dispose();
   }
@@ -372,20 +436,52 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       name = prefs.getString('name') ?? '';
+      appearance = LembreAppearance.read(prefs);
       nameInput.text = name;
       termsAccepted = prefs.getString('terms_accepted_version') == termsVersion;
       consentTestAds = prefs.getBool('show_test_ads') == true;
       loaded = true;
     });
     scrollToLatest();
+    unawaited(openFromProactive());
     // Alarmes já registrados permanecem sob controle dos receivers Android.
     // Não inicialize plugins nativos em segundo plano durante a abertura.
     checkUpdates(silent: true);
   }
 
+  Future<void> changeAppearance(LembreAppearance next) async {
+    setState(() => appearance = next);
+    context.findAncestorStateOfType<_LembreAIState>()?.applyAppearance(next);
+    try { await next.save(await SharedPreferences.getInstance()); } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Não consegui salvar o tema neste aparelho.')));
+    }
+  }
+
+  void goToChat() {
+    setState(() => page = 1);
+    scrollToLatest();
+  }
+
+  void goToAgenda([DateTime? date]) {
+    setState(() {
+      page = 2;
+      agendaDate = date;
+      agendaRevision++;
+    });
+  }
+
+  Reminder? findReminder(int id) {
+    for (final reminder in reminders) {
+      if (reminder.id == id) return reminder;
+    }
+    return null;
+  }
+
   Future<void> save() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('reminders', jsonEncode(reminders.map((e)=>e.toJson()).toList()));
+    final written = await prefs.setString('reminders', jsonEncode(reminders.map((e)=>e.toJson()).toList()));
+    if (!written) throw StateError('Não consegui salvar os lembretes neste aparelho.');
   }
   String upcomingSummary() {
     final upcoming = reminders.where((r) => !r.done)
@@ -525,12 +621,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (!mounted || updateBusy) return;
     setState(() => updateBusy=true);
     try {
-      final latest=await AppUpdateService.check();
+      final result = await AppUpdateService.checkStatus();
       if (!mounted) return;
-      setState(() => availableUpdate=latest);
-      if (!silent && latest == null) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Você já está com a versão mais recente do LembreAI.')));
+      setState(() => availableUpdate = result.update);
+      if (!silent && result.status != AppUpdateStatus.available) {
+        final text = switch (result.status) {
+          AppUpdateStatus.current => 'Não há uma versão mais nova disponível.',
+          AppUpdateStatus.invalidMetadata => 'O canal respondeu, mas não consegui confirmar a versão disponível.',
+          _ => 'Não consegui conferir atualizações agora. Verifique a internet e tente novamente.',
+        };
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
       }
     } catch (_) {
       if (!mounted || silent) return;
@@ -692,10 +792,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               await prefs.remove('chat_history');
               if (mounted) setState(() {
                 messages..clear()..add((false,'Oi! Sou o LembreAI 💜'));
+                conversationCards.clear();
               });
               if (sheetContext.mounted) Navigator.pop(sheetContext);
             }),
           const SizedBox(height:8),
+          Text(lembreCreatorCredit, style: Theme.of(sheetContext).textTheme.labelMedium),
         ]),
       )));
   }
@@ -730,7 +832,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> deleteReminder(Reminder r) async {
     final ok = await askConfirmation(r.dailyUntil == null ? 'Excluir lembrete?' : 'Excluir série diária?',
       '${r.title}\n${displayDate(r)}' + (r.dailyUntil == null ? '' : '\nTodos os avisos futuros desta série serão cancelados.'));
-    if (!ok || !mounted || !reminders.contains(r)) return;
+    if (!ok || !mounted || !reminders.contains(r) || editing.contains(r.id)) return;
     try {
       await cancelReminder(r);
       if (!mounted) return;
@@ -803,7 +905,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await cancelReminder(original);
       final updated = Reminder(original.id, suggestion.title, suggestion.when,
         location: suggestion.location.isEmpty ? original.location : suggestion.location,
-        dailyUntil: original.dailyUntil, previousDay: original.previousDay, dateOnly:original.dateOnly, advanceMinutes: original.advanceMinutes);
+        dailyUntil: original.dailyUntil, previousDay: original.previousDay, dateOnly:original.dateOnly, advanceMinutes: original.advanceMinutes, category:original.category);
       setState(() => reminders[index] = updated);
       await save();
       try {
@@ -981,24 +1083,24 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           'a um anúncio premiado depois que a conta estiver configurada.');
         return;
       }
-      final failures=<String>[];
-      var approximate = false;
+      var failures = 0;
       for (final r in added) {
         try {
           final exact = await scheduleReminder(r,requestPermissions:true);
-          if (!exact) approximate = true;
-        } catch (error) {
-          failures.add('${r.title} — ${alarmFailure(error)}');
+          alarmStatuses[r.id] = exact ? LembreReminderStatus.scheduledExact
+              : LembreReminderStatus.scheduledApproximate;
+        } catch (_) {
+          failures++;
+          alarmStatuses[r.id] = LembreReminderStatus.unknown;
         }
       }
-      final report=added.map((r)=>'• '+r.title+'\n  '+displayDate(r)+
-        (r.location.isEmpty ? '' : '\n  Local: '+r.location)+
-        '\n  Aviso: '+r.alertLabel).join('\n\n');
-      bot('✅ '+added.length.toString()+' compromisso(s) salvos na Agenda:\n\n'+report+
-        (failures.isNotEmpty
-          ? '\n\n⚠️ Falha ao programar os alarmes de: '+failures.join(', ')+
-            '.'
-          : approximate ? '\n\nAviso programado com horário aproximado pelo Android.' : '\n\nAviso programado.'));
+      conversationCards[messages.length] = added.map((r) => r.id).toList();
+      final single = added.length == 1 ? added.single : null;
+      final summary = single != null
+          ? 'Salvei “${single.title}” na agenda para ${displayDate(single)}.'
+          : 'Salvei ${added.length} compromissos na sua agenda.';
+      bot(summary + (failures == 0 ? '' :
+        ' Não consegui confirmar ${failures == 1 ? 'um aviso' : '$failures avisos'}.'));
     } catch (_) {
       bot('Não consegui concluir a solicitação. Confira a Agenda antes de tentar novamente.');
     } finally {
@@ -1109,6 +1211,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   'Sua assistente pessoal para organizar compromissos e '
                   'lembrar do que é importante.',
                   textAlign: TextAlign.center),
+                const SizedBox(height: 6),
+                const Text(lembreCreatorCredit, textAlign: TextAlign.center),
                 const SizedBox(height: 24),
                 TextField(
                   controller: nameInput,
@@ -1182,7 +1286,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             const PopupMenuItem(value:'status',child:Text('Testar conversa com IA')),
           ]),
         ]),
-      body: page == 0 ? Column(children: [
+      body: Column(children: [
         if(availableUpdate != null)
           MaterialBanner(
             leading:const Icon(Icons.system_update_alt),
@@ -1201,21 +1305,73 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         if(updateBusy && downloadProgress>0)
           LinearProgressIndicator(value:downloadProgress),
 
+        Expanded(child: switch (page) {
+          0 => LembreHome(
+            name: name,
+            reminders: reminders.map((r) => LembreHomeReminder(
+              title: r.title, when: r.when, done: r.done,
+              dailyUntil: r.dailyUntil, dateOnly: r.dateOnly)).toList(),
+            showMascot: appearance.showMascot, animateMascot: appearance.animate,
+            onCreate: goToChat, onOpenAgenda: () => goToAgenda(),
+          ),
+          1 => chatPanel(),
+          2 => LembreAgenda(
+            key: ValueKey(agendaRevision), initialDate: agendaDate,
+            entries: reminders.map((r) => AgendaEntry(id: r.id, title: r.title,
+              when: r.when, done: r.done, dailyUntil: r.dailyUntil, location: r.location,
+              alertLabel: r.alertLabel, dateOnly: r.dateOnly, category: r.category)).toList(),
+            onEdit: (id) { final r = findReminder(id); if (r != null) editReminder(r); },
+            onDelete: (id) { final r = findReminder(id); if (r != null) deleteReminder(r); },
+            onToggleDone: (id, done) { final r = findReminder(id); if (r != null) toggleReminder(r, done); },
+            onCreate: goToChat, onTestAlert: testNotificationSound,
+          ),
+          _ => profilePanel(),
+        }),
+      ]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: page, onDestinationSelected: (v) {
+          setState(() => page = v);
+          if (v == 1) scrollToLatest();
+        },
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Início'),
+          NavigationDestination(icon: Icon(Icons.chat_bubble_outline), selectedIcon: Icon(Icons.chat_bubble), label: 'Chat IA'),
+          NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Agenda'),
+          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Perfil'),
+        ],
+      ),
+    );
+  }
+
+  Widget chatPanel() => Column(children: [
         Expanded(child: ListView.builder(
-          controller:chatScroll,
-          padding: const EdgeInsets.all(16), itemCount: messages.length,
+          controller: chatScroll,
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+          itemCount: messages.length + (sending ? 1 : 0),
           itemBuilder: (context, i) {
+            if (i == messages.length) {
+              return LembreChatThinking(animated: appearance.animate && appearance.showMascot);
+            }
             final msg = messages[i];
-            return Align(
-              alignment: msg.$1 ? Alignment.centerRight : Alignment.centerLeft,
-              child: Card(elevation:0,margin:const EdgeInsets.symmetric(vertical:5),
-                shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18)),
-                color: msg.$1 ? const Color(0xff51358c) : const Color(0xff292532),
-                child: Padding(padding: const EdgeInsets.all(14),
-                  child: Text(msg.$2))),
-            );
+            final rows = (conversationCards[i] ?? const <int>[])
+              .map(findReminder).whereType<Reminder>();
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              LembreChatBubble(text: msg.$2, isUser: msg.$1),
+              for (final r in rows)
+                LembreReminderCard(
+                  title: r.title, dateLabel: displayDate(r), alertLabel: r.alertLabel,
+                  status: r.done ? LembreReminderStatus.unknown :
+                    (alarmStatuses[r.id] ?? LembreReminderStatus.unknown),
+                  recurrenceDetails: r.dailyUntil == null ? null : r.alertLabel,
+                  onEdit: () => editReminder(r),
+                  onDelete: () => deleteReminder(r),
+                  onAgenda: () => goToAgenda(r.when),
+                ),
+            ]);
           },
         )),
+        if (messages.length < 3)
+          LembreChatSuggestions(onSelected: (value) { input.text = value; }, enabled: !sending),
         SafeArea(child: Padding(padding: const EdgeInsets.all(8),
           child: Column(mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1251,56 +1407,228 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 icon: const Icon(Icons.send)),
             ]),
           ]))),
-      ]) : ListView(padding:const EdgeInsets.fromLTRB(12,16,12,24),children: [
-        ListTile(title: Text('Meus lembretes',style:Theme.of(context).textTheme.headlineSmall),
-          subtitle: const Text('Compromissos futuros têm um aviso na véspera. Séries diárias tocam no horário combinado.'),
-          trailing: IconButton(
-            tooltip: 'Testar alerta na tela',
-            icon: const Icon(Icons.volume_up_outlined),
-            onPressed: testNotificationSound,
-          ),
-        ),
-        if(reminders.isEmpty) const Padding(padding:EdgeInsets.all(20),
-          child:Text('Sua agenda está vazia. Envie seu primeiro lembrete pelo chat.')),
-        for (final r in reminders)
-          Card(key:ValueKey(r.id),color:const Color(0xff24202e),elevation:0,child:ListTile(
+      ]);
 
-            trailing:IconButton(tooltip:'Excluir lembrete',icon:const Icon(Icons.delete_outline),
-              onPressed:()=>deleteReminder(r)),
+  static const categories = [
+    'Trabalho', 'Família', 'Saúde', 'Financeiro', 'Estudos',
+    'Aniversários', 'Pessoal', 'Compras',
+  ];
 
-            title: Text(r.title),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(displayDate(r)),
-                if (r.location.isNotEmpty) Text('Local: '+r.location),
-                Text(r.alertLabel),
-              ],
-            ),
-            leading:Checkbox(value:r.done,
-              onChanged: (value) async {
-              setState(() => r.done = value ?? false);
-              await save();
-              if (r.done) {
-                await cancelReminder(r);
-              } else {
-                try { await scheduleReminder(r, requestPermissions: true); }
-                catch (_) {
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Habilite as notificações e '
-                    'os alarmes para receber avisos sonoros.')));
+  Future<void> editReminder(Reminder original) async {
+    if (!editing.add(original.id)) return;
+    final title = TextEditingController(text: original.title);
+    final category = TextEditingController(text: original.category ?? '');
+    final location = TextEditingController(text: original.location);
+    final now = DateTime.now();
+    DateTime chosen = original.when.isAfter(now) ? original.when : now.add(const Duration(minutes: 5));
+    String? error;
+    try {
+      final changed = await showDialog<Reminder>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
+          title: Text(original.dailyUntil == null ? 'Editar lembrete' : 'Editar série diária'),
+          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: title, maxLength: 120, decoration: const InputDecoration(labelText: 'Título')),
+            TextField(controller: location, maxLength: 120, decoration: const InputDecoration(labelText: 'Local opcional')),
+            TextField(controller: category, maxLength: 32, decoration: const InputDecoration(labelText: 'Categoria opcional')),
+            Wrap(spacing: 6, children: [
+              for (final option in categories)
+                ActionChip(label: Text(option), onPressed: () => category.text = option),
+            ]),
+            TextButton.icon(icon: const Icon(Icons.event),
+              label: Text('${chosen.day}/${chosen.month}/${chosen.year}'),
+              onPressed: () async {
+                final today = DateUtils.dateOnly(now);
+                final limit = DateTime(now.year + 15, 12, 31);
+                final date = await showDatePicker(
+                  context: ctx, firstDate: today, lastDate: limit,
+                  initialDate: chosen.isAfter(limit) ? limit : chosen,
+                );
+                if (date != null && ctx.mounted) {
+                  refresh(() => chosen = DateTime(date.year, date.month, date.day, chosen.hour, chosen.minute));
                 }
+              }),
+            TextButton.icon(icon: const Icon(Icons.schedule),
+              label: Text(MaterialLocalizations.of(ctx).formatTimeOfDay(
+                TimeOfDay.fromDateTime(chosen), alwaysUse24HourFormat: true)),
+              onPressed: () async {
+                final hour = await showTimePicker(context: ctx, initialTime: TimeOfDay.fromDateTime(chosen));
+                if (hour != null && ctx.mounted) {
+                  refresh(() => chosen = DateTime(chosen.year, chosen.month, chosen.day, hour.hour, hour.minute));
+                }
+              }),
+            if (original.dailyUntil != null)
+              const Text('A alteração vale para os próximos avisos da série e mantém a data final.'),
+            if (error != null) Text(error!, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+          ])),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Voltar')),
+            FilledButton(onPressed: () {
+              final end = original.dailyUntil;
+              if (title.text.trim().isEmpty || !chosen.isAfter(DateTime.now()) ||
+                  (end != null && !chosen.isBefore(end))) {
+                refresh(() => error = 'Preencha o título e escolha um horário futuro dentro da série.');
+                return;
               }
-            }),
-          )),
-      ]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: page, onDestinationSelected: (v) => setState(() => page = v),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline), label: 'Chat'),
-          NavigationDestination(icon: Icon(Icons.event_note), label: 'Agenda'),
-        ],
-      ),
-    );
+              Navigator.pop(ctx, Reminder(original.id, title.text.trim(), chosen,
+                location: location.text.trim(), done: original.done, dailyUntil: end,
+                previousDay: original.previousDay, advanceMinutes: original.advanceMinutes,
+                dateOnly: original.dateOnly && chosen.hour == original.when.hour &&
+                  chosen.minute == original.when.minute,
+                category: category.text.trim().isEmpty ? null : category.text.trim()));
+            }, child: const Text('Salvar')),
+          ],
+        )),
+      );
+      if (!mounted || changed == null || !reminders.contains(original)) return;
+      if (!original.done && (original.when != changed.when || original.title != changed.title ||
+          original.location != changed.location)) {
+        try {
+          final exact = await scheduleReminder(changed, requestPermissions: true);
+          alarmStatuses[original.id] = exact ? LembreReminderStatus.scheduledExact :
+            LembreReminderStatus.scheduledApproximate;
+        } catch (_) {
+          try {
+            final restored = await scheduleReminder(original);
+            alarmStatuses[original.id] = restored ? LembreReminderStatus.scheduledExact :
+              LembreReminderStatus.scheduledApproximate;
+            messageSnack('Não consegui mudar o horário. Mantive o aviso anterior.');
+          } catch (_) {
+            alarmStatuses[original.id] = LembreReminderStatus.unknown;
+            messageSnack('Mantive o compromisso anterior. Não consegui confirmar o aviso.');
+          }
+          return;
+        }
+      }
+      if (!mounted || !reminders.contains(original)) return;
+      final index = reminders.indexOf(original);
+      setState(() => reminders[index] = changed);
+      try {
+        await save();
+        messageSnack('Lembrete atualizado.');
+      } catch (_) {
+        if (mounted) setState(() => reminders[index] = original);
+        if (!original.done && (original.when != changed.when || original.title != changed.title ||
+            original.location != changed.location)) {
+          try { await scheduleReminder(original); } catch (_) {}
+          alarmStatuses[original.id] = LembreReminderStatus.unknown;
+        }
+        messageSnack('Não consegui salvar a mudança. Confira o aviso anterior.');
+      }
+    } finally {
+      editing.remove(original.id);
+      title.dispose(); category.dispose(); location.dispose();
+    }
+  }
+
+  Future<void> toggleReminder(Reminder reminder, bool done) async {
+    if (reminder.done == done || !editing.add(reminder.id)) return;
+    final previous = reminder.done;
+    try {
+      if (done) {
+        await cancelReminder(reminder);
+        alarmStatuses.remove(reminder.id);
+      } else {
+        final exact = await scheduleReminder(reminder, requestPermissions: true);
+        alarmStatuses[reminder.id] = exact ? LembreReminderStatus.scheduledExact :
+          LembreReminderStatus.scheduledApproximate;
+      }
+      if (!mounted || !reminders.contains(reminder)) return;
+      setState(() => reminder.done = done);
+      await save();
+    } catch (_) {
+      if (mounted && reminders.contains(reminder)) setState(() => reminder.done = previous);
+      try {
+        if (previous) {
+          await cancelReminder(reminder);
+        } else {
+          await scheduleReminder(reminder);
+        }
+      } catch (_) {}
+      alarmStatuses[reminder.id] = LembreReminderStatus.unknown;
+      messageSnack('Não consegui confirmar a alteração. Confira os avisos do compromisso.');
+    } finally {
+      editing.remove(reminder.id);
+    }
+  }
+
+  void messageSnack(String text) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Widget profilePanel() => ListView(
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+    children: [
+      Card(child: ListTile(
+        leading: const CircleAvatar(child: Icon(Icons.person_outline)),
+        title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        subtitle: const Text('Seu espaço no LembreAI'),
+      )),
+      const SizedBox(height: 14),
+      ListTile(leading: const Icon(Icons.account_circle_outlined),
+        title: const Text('Minha conta'), onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const AccountScreen()))),
+      ListTile(leading: const Icon(Icons.palette_outlined),
+        title: const Text('Aparência e acessibilidade'), onTap: openAppearance),
+      ListTile(leading: const Icon(Icons.tune),
+        title: const Text('Alarmes, privacidade e dados'), onTap: showPreferences),
+      const ProactiveSettings(),
+      ListTile(leading: const Icon(Icons.system_update_alt_outlined),
+        title: const Text('Verificar atualizações'), enabled: !updateBusy,
+        onTap: () => checkUpdates()),
+      ListTile(leading: const Icon(Icons.info_outline),
+        title: const Text('Sobre o aplicativo'), onTap: showAbout),
+      const SizedBox(height: 14),
+      const Center(child: Text(lembreCreatorCredit)),
+    ]);
+
+  void showAbout() => showAboutDialog(
+    context: context, applicationName: 'LembreAI',
+    applicationIcon: const BrandLogo(size: 56),
+    children: const [
+      Text('Seu assistente pessoal inteligente.'),
+      SizedBox(height: 8),
+      Text('Você vive. A gente lembra.'),
+      SizedBox(height: 14),
+      Text(lembreCreatorCredit),
+    ],
+  );
+
+  Future<void> openAppearance() async {
+    await showModalBottomSheet<void>(context: context, showDragHandle: true,
+      isScrollControlled: true, builder: (context) => StatefulBuilder(
+        builder: (context, refresh) {
+          void apply(LembreAppearance next) {
+            changeAppearance(next);
+            refresh(() {});
+          }
+          return SafeArea(child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ListTile(title: Text('Aparência', style: Theme.of(context).textTheme.titleLarge)),
+              for (final mode in ThemeMode.values)
+                ListTile(
+                  leading: Icon(appearance.mode == mode ? Icons.radio_button_checked : Icons.radio_button_off),
+                  title: Text(switch(mode) {
+                    ThemeMode.system => 'Mesmo tema do celular',
+                    ThemeMode.light => 'Tema claro',
+                    ThemeMode.dark => 'Tema escuro',
+                  }),
+                  onTap: () => apply(appearance.copyWith(mode: mode)),
+                ),
+              Wrap(spacing: 8, runSpacing: 6, children: [
+                for (final palette in LembrePalette.values)
+                  ChoiceChip(label: Text(palette.label), selected: palette == appearance.palette,
+                    onSelected: (_) => apply(appearance.copyWith(palette: palette))),
+              ]),
+              SwitchListTile(title: const Text('Mostrar mascote'), value: appearance.showMascot,
+                onChanged: (value) => apply(appearance.copyWith(showMascot: value))),
+              SwitchListTile(title: const Text('Animações'), value: appearance.animate,
+                onChanged: (value) => apply(appearance.copyWith(animate: value))),
+              SwitchListTile(title: const Text('Texto maior'), value: appearance.enlargeText,
+                onChanged: (value) => apply(appearance.copyWith(enlargeText: value))),
+            ]),
+          ));
+        }));
   }
 }

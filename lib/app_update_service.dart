@@ -24,60 +24,127 @@ class AppUpdate {
   });
 }
 
+enum AppUpdateStatus { available, current, invalidMetadata, unavailable }
+
+class AppUpdateCheck {
+  final AppUpdateStatus status;
+  final AppUpdate? update;
+
+  const AppUpdateCheck._(this.status, [this.update]);
+}
+
 class AppUpdateService {
   static const releaseApi =
     'https://api.github.com/repos/hayslann/Lembreai/releases/tags/teste-android';
   static const trustedDownload =
     'https://github.com/hayslann/Lembreai/releases/download/teste-android/LembreAI.apk';
   static const _maxSize = 350 * 1024 * 1024;
+  static const _maxReleaseBytes = 500000;
+  static const _maxBuild = 2147483647;
 
-  /// Usa metadados assinados pelo fluxo de publicacao do repositorio.
-  /// Versoes antigas sem metadados simplesmente nao exibem falsa atualizacao.
-  static AppUpdate? parseRelease(Object? raw, int currentBuild) {
-    if (raw is! Map) return null;
-    final notes=raw['body'];
-    final assets=raw['assets'];
-    if (notes is! String || assets is! List) return null;
-    final buildMatch=RegExp(r'LEMBREAI_VERSION_CODE=(\d+)').firstMatch(notes);
-    final nameMatch=RegExp(r'LEMBREAI_VERSION_NAME=([0-9]+\.[0-9]+\.[0-9]+)')
-      .firstMatch(notes);
-    final build=int.tryParse(buildMatch?.group(1) ?? '');
-    final name=nameMatch?.group(1);
-    if (build==null || build<=currentBuild || build>2147483647 ||
-        name==null) return null;
-    for (final value in assets) {
-      if (value is! Map || value['name'] != 'LembreAI.apk' ||
-          value['browser_download_url'] != trustedDownload) continue;
-      final digest=value['digest'];
-      final size=value['size'];
-      if (digest is! String || !RegExp(r'^sha256:[0-9a-fA-F]{64}$')
-            .hasMatch(digest) || size is! int ||
-          size<1000000 || size>_maxSize) continue;
-      return AppUpdate(version:name,versionCode:build,
-        downloadUrl:trustedDownload,
-        sha256Hex:digest.substring(7).toLowerCase(),sizeBytes:size);
-    }
-    return null;
+  static final _buildMarker = RegExp(r'(?:^|\s)LEMBREAI_VERSION_CODE=(\S*)');
+  static final _nameMarker = RegExp(r'(?:^|\s)LEMBREAI_VERSION_NAME=(\S*)');
+  static final _buildToken = RegExp(r'^[0-9]+$');
+  static final _nameToken = RegExp(r'^[0-9]+\.[0-9]+\.[0-9]+$');
+  static final _digestToken = RegExp(r'^sha256:[0-9a-fA-F]{64}$');
+  static final _notePunctuation = RegExp(r'[.,;]$');
+
+  static String? _value(String notes, RegExp marker, RegExp format) {
+    final matches = marker.allMatches(notes).toList();
+    if (matches.length != 1) return null;
+    // O fluxo de publicação termina VERSION_CODE com ponto final.
+    final value = matches.single.group(1)!.replaceFirst(_notePunctuation, '');
+    return format.hasMatch(value) ? value : null;
   }
 
-  static Future<AppUpdate?> check() async {
-    final package=await PackageInfo.fromPlatform();
-    final currentBuild=int.tryParse(package.buildNumber) ?? 0;
-    final response=await http.get(Uri.parse(releaseApi),headers:{
-      'Accept':'application/vnd.github+json',
-    }).timeout(const Duration(seconds:15));
-    if(response.statusCode!=200) {
-      throw StateError('Não consegui consultar a versão agora.');
+  /// Valida a publicação inteira antes de afirmar que não há atualização.
+  static AppUpdateCheck classifyRelease(Object? raw, int currentBuild) {
+    const invalid = AppUpdateCheck._(AppUpdateStatus.invalidMetadata);
+    if (raw is! Map || currentBuild < 1 || currentBuild > _maxBuild ||
+        raw['draft'] == true ||
+        (raw.containsKey('tag_name') && raw['tag_name'] != 'teste-android')) {
+      return invalid;
     }
-    return parseRelease(
-      // Somente resposta pequena: impede uso abusivo de memoria.
-      response.body.length<500000 ? _decode(response.body) : null,
-      currentBuild,
+    final notes = raw['body'];
+    final assets = raw['assets'];
+    if (notes is! String || assets is! List) return invalid;
+    final build = int.tryParse(_value(notes, _buildMarker, _buildToken) ?? '');
+    final name = _value(notes, _nameMarker, _nameToken);
+    if (build == null || build < 1 || build > _maxBuild || name == null) {
+      return invalid;
+    }
+    final matches = assets.whereType<Map>().where(
+      (asset) => asset['name'] == 'LembreAI.apk',
+    ).toList();
+    if (matches.length != 1) return invalid;
+    final apk = matches.single;
+    final digest = apk['digest'];
+    final size = apk['size'];
+    if (apk['browser_download_url'] != trustedDownload ||
+        digest is! String || !_digestToken.hasMatch(digest) ||
+        size is! int || size < 1000000 || size > _maxSize) {
+      return invalid;
+    }
+    if (build <= currentBuild) {
+      return const AppUpdateCheck._(AppUpdateStatus.current);
+    }
+    return AppUpdateCheck._(
+      AppUpdateStatus.available,
+      AppUpdate(
+        version: name,
+        versionCode: build,
+        downloadUrl: trustedDownload,
+        sha256Hex: digest.substring(7).toLowerCase(),
+        sizeBytes: size,
+      ),
     );
   }
 
-  static Object? _decode(String text) {
-    try { return jsonDecodeRelease(text); } catch (_) { return null; }
+  /// Compatibilidade com os consumidores que só utilizam atualizações válidas.
+  static AppUpdate? parseRelease(Object? raw, int currentBuild) =>
+    classifyRelease(raw, currentBuild).update;
+
+  static Future<AppUpdate?> check() async {
+    final result = await checkStatus();
+    if (result.status == AppUpdateStatus.unavailable ||
+        result.status == AppUpdateStatus.invalidMetadata) {
+      throw StateError('Não consegui consultar a versão agora.');
+    }
+    return result.update;
+  }
+
+  static Future<AppUpdateCheck> checkStatus({
+    int? currentBuild,
+    http.Client? client,
+  }) async {
+    const unavailable = AppUpdateCheck._(AppUpdateStatus.unavailable);
+    const invalid = AppUpdateCheck._(AppUpdateStatus.invalidMetadata);
+    late final int? installed;
+    try {
+      installed = currentBuild ??
+        int.tryParse((await PackageInfo.fromPlatform()).buildNumber);
+    } catch (_) {
+      return invalid;
+    }
+    if (installed == null || installed < 1 || installed > _maxBuild) return invalid;
+
+    late final http.Response response;
+    try {
+      final uri = Uri.parse(releaseApi);
+      const headers = {'Accept': 'application/vnd.github+json'};
+      response = await (client == null
+        ? http.get(uri, headers: headers)
+        : client.get(uri, headers: headers)).timeout(const Duration(seconds: 15));
+    } catch (_) {
+      return unavailable;
+    }
+    if (response.statusCode != 200) return unavailable;
+    if (response.bodyBytes.length >= _maxReleaseBytes) return invalid;
+    try {
+      return classifyRelease(jsonDecodeRelease(utf8.decode(response.bodyBytes)), installed);
+    } on FormatException {
+      return invalid;
+    }
   }
 
   // Dart:convert mantido em funcao especifica para teste puro.
