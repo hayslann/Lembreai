@@ -5,12 +5,15 @@ import android.content.*
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.util.Log
 import java.time.*
+import org.json.JSONException
 import org.json.JSONObject
 
 class DailyReceiver : BroadcastReceiver() {
     companion object {
         private const val FIRE = "app.lembreai.DAILY"
+        private const val TAG = "LembreAIDaily"
         private fun prefs(c: Context) = c.getSharedPreferences("daily_series", Context.MODE_PRIVATE)
         private fun pending(c: Context, id: Int, day: String = "") = PendingIntent.getBroadcast(c, id,
             Intent(c, DailyReceiver::class.java).setAction(FIRE).putExtra("id", id).putExtra("day", day),
@@ -36,15 +39,43 @@ class DailyReceiver : BroadcastReceiver() {
             val at = day.atTime(time).atZone(now.zone).toInstant().toEpochMilli()
             val alarm = c.getSystemService(AlarmManager::class.java)
             val intent = pending(c,id,day.toString())
-            if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms()) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
-            else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
+            if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms()) {
+                try {
+                    alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
+                    return
+                } catch (e: SecurityException) {
+                    if (Build.VERSION.SDK_INT < 31) throw e
+                    // A permissão pode mudar entre a consulta e a chamada ao Android.
+                }
+            }
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent)
         }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         val records = prefs(context)
         if (intent.action != FIRE) {
-            records.all.forEach { (key, value) -> schedule(context, key.toInt(), JSONObject(value as String)) }
+            var recoveriesSkipped = 0
+            for ((key, value) in records.all) {
+                val id = key.toIntOrNull()
+                if (id == null || id < 0 || value !is String) {
+                    recoveriesSkipped++
+                    continue
+                }
+                try {
+                    schedule(context, id, JSONObject(value))
+                } catch (_: JSONException) {
+                    recoveriesSkipped++
+                } catch (_: DateTimeException) {
+                    recoveriesSkipped++
+                } catch (_: SecurityException) {
+                    recoveriesSkipped++
+                } catch (_: IllegalArgumentException) {
+                    recoveriesSkipped++
+                }
+            }
+            // Não registrar o texto, identificadores ou os horários dos lembretes.
+            if (recoveriesSkipped > 0) Log.w(TAG, "Lembretes não reagendados: $recoveriesSkipped")
             return
         }
         val id = intent.getIntExtra("id",-1)
